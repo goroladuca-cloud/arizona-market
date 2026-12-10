@@ -71,6 +71,14 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
         conn.commit()
 
 
@@ -299,6 +307,23 @@ def mark_payment_cancelled(pay_id):
         conn.execute("UPDATE payments SET status = 'cancelled' WHERE id = ? AND status = 'pending'", (pay_id.upper().strip(),))
         conn.commit()
     return get_payment(pay_id)
+
+
+def get_setting(key, default=""):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM bot_settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+
+def set_setting(key, value):
+    init_db()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO bot_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+        conn.commit()
 
 
 def load_env_file():
