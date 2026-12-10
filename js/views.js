@@ -35,14 +35,33 @@ export function renderTopbar() {
   const searchCount = state.savedSearches.length;
 
   const pcServers = SERVERS.filter((s) => s.group === 'pc');
+  const currentServer = getServerById(state.filters.serverId);
+  const serverLabel =
+    state.filters.serverId === 'all'
+      ? 'Все серверы (33 + VC)'
+      : currentServer.name;
 
-  const serverOptions = `
-    <option value="all" ${state.filters.serverId === 'all' ? 'selected' : ''}>Все серверы (33 + VC)</option>
-    <option value="vc" ${state.filters.serverId === 'vc' ? 'selected' : ''}>Vice City [Межсервер]</option>
-    <optgroup label="Серверы Arizona RP (01–33)">
-      ${pcServers.map((s) => `<option value="${s.id}" ${state.filters.serverId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
-    </optgroup>
-  `;
+  const serverMenuHtml = state.serverMenuOpen
+    ? `
+      <div class="server-menu" role="listbox" aria-label="Список серверов">
+        <button type="button" class="server-option ${state.filters.serverId === 'all' ? 'active' : ''}" data-action="pick-server" data-server="all">
+          <span>Все серверы (33 + VC)</span>
+        </button>
+        <button type="button" class="server-option vc-opt ${state.filters.serverId === 'vc' ? 'active' : ''}" data-action="pick-server" data-server="vc">
+          <span>Vice City [Межсервер]</span>
+        </button>
+        <div class="server-menu-group">Серверы Arizona RP (01–33)</div>
+        ${pcServers
+          .map(
+            (s) => `
+            <button type="button" class="server-option ${state.filters.serverId === s.id ? 'active' : ''}" data-action="pick-server" data-server="${s.id}">
+              <span>${escapeHtml(s.name)}</span>
+            </button>`
+          )
+          .join('')}
+      </div>
+    `
+    : '';
 
   return `
     <div class="topbar-inner">
@@ -54,11 +73,18 @@ export function renderTopbar() {
         </div>
       </div>
 
-      <div class="server-select-wrap">
-        <select class="server-select" id="global-server-select" aria-label="Выбор сервера Arizona RP">
-          ${serverOptions}
-        </select>
-        <span class="server-select-chevron">${icon('chevronDown', 14)}</span>
+      <div class="server-select-wrap" id="server-dropdown">
+        <button
+          type="button"
+          class="server-trigger ${state.serverMenuOpen ? 'open' : ''}"
+          data-action="toggle-server-menu"
+          aria-expanded="${state.serverMenuOpen}"
+          aria-haspopup="listbox"
+        >
+          <span class="server-trigger-label">${escapeHtml(serverLabel)}</span>
+          <span class="server-trigger-chevron">${icon('chevronDown', 14)}</span>
+        </button>
+        ${serverMenuHtml}
       </div>
 
       <div class="search-box">
@@ -109,9 +135,10 @@ export function renderTopbar() {
 
       ${
         state.user
-          ? `<button class="user-pill" data-action="nav" data-view="my-listings" title="Мои объявления и профиль">
+          ? `<button class="user-pill" data-action="nav" data-view="my-listings" title="Личный кабинет">
                <span class="user-avatar">${escapeHtml(state.user.nick[0].toUpperCase())}</span>
                <span>${escapeHtml(state.user.nick)}</span>
+               ${state.subscription ? `<span class="badge ${state.subscription.tier === 'vip_plus' ? 'badge-vip-plus' : state.subscription.tier === 'vip_pro' ? 'badge-vip-pro' : 'badge-vip'}">${getTierBadgeLabel(state.subscription.tier)}</span>` : ''}
              </button>`
           : `<button class="btn btn-secondary" data-action="open-auth-modal">
                ${icon('telegram', 15)}
@@ -345,9 +372,12 @@ export function renderCatalogView() {
           listings.length
             ? `<div class="listings-grid">${listings.map(renderListingCard).join('')}</div>`
             : `<div class="empty-state">
-                 <h3>По этим параметрам лотов пока нет</h3>
-                 <p>Попробуйте расширить диапазон цены, переключиться на «Все серверы» или сохраните поиск, чтобы получить уведомление.</p>
-                 <button class="btn btn-secondary" data-action="reset-filters">Сбросить фильтры</button>
+                 <h3>${state.listings.length ? 'По этим фильтрам лотов нет' : 'Объявлений пока нет'}</h3>
+                 <p>${state.listings.length ? 'Попробуйте сбросить фильтры или выбрать «Все серверы».' : 'Разместите первое объявление — оно сразу появится в каталоге.'}</p>
+                 <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                   <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Подать объявление</span></button>
+                   ${state.listings.length ? '<button class="btn btn-secondary" data-action="reset-filters">Сбросить фильтры</button>' : ''}
+                 </div>
                </div>`
         }
       </section>
@@ -714,13 +744,13 @@ export function renderSavedSearchesView() {
   `;
 }
 
-// ==================== MY LISTINGS & PROFILE VIEW ====================
+// ==================== MY LISTINGS & PERSONAL ACCOUNT VIEW ====================
 export function renderMyListingsView() {
   if (!state.user) {
     return `
       <div class="empty-state">
-        <h3>Войдите через Telegram-бота</h3>
-        <p>Единая авторизация через @arizonamarket_bot позволяет размещать объявления, поднимать их в VIP и получать уведомления о сообщениях.</p>
+        <h3>Личный кабинет</h3>
+        <p>Войдите через Telegram-бота @arizona_market_auth_bot, чтобы публиковать лоты, покупать VIP и управлять профилем.</p>
         <button class="btn btn-primary" data-action="open-auth-modal">${icon('telegram', 16)}<span>Войти через Telegram</span></button>
       </div>
     `;
@@ -728,51 +758,193 @@ export function renderMyListingsView() {
 
   const myLots = state.listings.filter((l) => l.sellerId === state.user.id);
   const srv = getServerById(state.user.serverId);
+  const tab = state.profileTab || 'listings';
+  const totalViews = myLots.reduce((acc, l) => acc + (l.views || 0), 0);
+  const serverOpts = SERVERS.filter((s) => s.id !== 'all' && s.id !== 'vc')
+    .map((s) => `<option value="${s.id}" ${s.id === state.user.serverId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`)
+    .join('');
 
   return `
-    <div class="page-head">
-      <div>
-        <h1>Личный кабинет — ${escapeHtml(state.user.nick)}</h1>
-        <p>Сервер: ${escapeHtml(srv.name)} · Telegram: ${escapeHtml(state.user.tg)} · Рейтинг: ★ ${state.user.rating}</p>
+    <section class="profile-header-card">
+      <div class="profile-identity">
+        <div class="profile-avatar-lg">${escapeHtml(state.user.nick[0].toUpperCase())}</div>
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h1 style="font-family:var(--font-display);font-size:20px">${escapeHtml(state.user.nick)}</h1>
+            ${state.subscription ? `<span class="badge ${state.subscription.tier === 'vip_plus' ? 'badge-vip-plus' : state.subscription.tier === 'vip_pro' ? 'badge-vip-pro' : 'badge-vip'}">${getTierBadgeLabel(state.subscription.tier)}</span>` : '<span class="tag-chip">Базовый</span>'}
+          </div>
+          <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">
+            ${escapeHtml(srv.name)} · ${escapeHtml(state.user.tg)} · ★ ${state.user.rating}
+          </div>
+        </div>
       </div>
-      <div style="display:flex;gap:8px">
-        <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Новое объявление</span></button>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Подать объявление</span></button>
         <button class="btn btn-ghost" data-action="logout">Выйти</button>
       </div>
+    </section>
+
+    <section class="profile-stats-bar">
+      <div class="mini-stat">
+        <div class="mini-stat-label">AM-Баланс</div>
+        <div class="mini-stat-value tabular" style="color:var(--accent-gold)">${formatExactNumber(state.walletBalance)} ₽</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Статус VIP</div>
+        <div class="mini-stat-value">${state.subscription ? escapeHtml(state.subscription.name) : 'Нет'}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Активных лотов</div>
+        <div class="mini-stat-value tabular">${myLots.length}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Просмотров</div>
+        <div class="mini-stat-value tabular">${totalViews}</div>
+      </div>
+    </section>
+
+    <div class="profile-tabs" role="tablist">
+      <button class="profile-tab ${tab === 'listings' ? 'active' : ''}" data-action="set-profile-tab" data-tab="listings">Мои объявления (${myLots.length})</button>
+      <button class="profile-tab ${tab === 'vip' ? 'active' : ''}" data-action="set-profile-tab" data-tab="vip">Баланс и VIP</button>
+      <button class="profile-tab ${tab === 'settings' ? 'active' : ''}" data-action="set-profile-tab" data-tab="settings">Настройки профиля</button>
     </div>
 
     ${
-      myLots.length
-        ? `<div class="cards-stack">
-            ${myLots
-              .map(
-                (lot) => `
-                <div class="search-card">
-                  <div class="search-card-head">
-                    <div>
-                      <strong>${escapeHtml(lot.title)}</strong>
-                      <div style="font-size:13px;color:var(--accent-gold);font-weight:700;margin-top:3px">${formatPrice(lot.priceSA)}</div>
+      tab === 'listings'
+        ? myLots.length
+          ? `<div class="cards-stack">
+              ${myLots
+                .map(
+                  (lot) => `
+                  <div class="search-card">
+                    <div class="search-card-head">
+                      <div style="display:flex;gap:12px;align-items:center;min-width:0">
+                        ${lot.image ? `<img src="${escapeHtml(lot.image)}" alt="" style="width:64px;height:48px;object-fit:cover;border-radius:7px;flex-shrink:0" />` : ''}
+                        <div style="min-width:0">
+                          <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(lot.title)}</strong>
+                          <div style="font-size:13px;color:var(--accent-gold);font-weight:700;margin-top:2px">${formatPrice(lot.priceSA)}</div>
+                        </div>
+                      </div>
+                      ${lot.vipTier ? `<span class="badge ${lot.vipTier === 'vip_plus' ? 'badge-vip-plus' : lot.vipTier === 'vip_pro' ? 'badge-vip-pro' : 'badge-vip'}">${getTierBadgeLabel(lot.vipTier)}</span>` : ''}
                     </div>
-                    ${lot.vip ? '<span class="badge badge-vip">VIP</span>' : ''}
-                  </div>
-                  <div style="font-size:12.5px;color:var(--text-secondary);display:flex;gap:14px">
-                    <span>${icon('eye', 13)} ${lot.views} просмотров</span>
-                    <span>${formatTimeAgo(lot.createdAt)}</span>
-                  </div>
-                  <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
-                    <button class="btn btn-gold btn-sm" data-action="bump-listing" data-id="${lot.id}">${icon('rocket', 14)}<span>Поднять в VIP</span></button>
-                    <button class="btn btn-secondary btn-sm" data-action="open-listing" data-id="${lot.id}">Открыть</button>
-                    <button class="btn btn-danger btn-sm" data-action="delete-listing" data-id="${lot.id}">${icon('trash', 14)}<span>Снять</span></button>
-                  </div>
-                </div>`
-              )
-              .join('')}
-          </div>`
-        : `<div class="empty-state">
-             <h3>У вас пока нет активных объявлений</h3>
-             <p>Разместите аксессуар, авто, дом или бизнес за 30 секунд — лот сразу появится в общей ленте.</p>
-             <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Подать объявление</span></button>
-           </div>`
+                    <div style="font-size:12.5px;color:var(--text-secondary);display:flex;gap:14px">
+                      <span>${icon('eye', 13)} ${lot.views} просмотров</span>
+                      <span>${formatTimeAgo(lot.createdAt)}</span>
+                      ${lot.autoSendEnabled ? '<span style="color:var(--accent-cyan)">Автоотправка вкл</span>' : ''}
+                    </div>
+                    <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">
+                      <button class="btn btn-gold btn-sm" data-action="bump-listing" data-id="${lot.id}">${icon('rocket', 14)}<span>Поднять</span></button>
+                      <button class="btn btn-secondary btn-sm" data-action="open-listing" data-id="${lot.id}">Открыть</button>
+                      <button class="btn btn-danger btn-sm" data-action="delete-listing" data-id="${lot.id}">${icon('trash', 14)}<span>Снять</span></button>
+                    </div>
+                  </div>`
+                )
+                .join('')}
+            </div>`
+          : `<div class="empty-state">
+               <h3>У вас нет активных объявлений</h3>
+               <p>Добавьте аксессуар, авто, дом или бизнес с фотографиями.</p>
+               <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Подать объявление</span></button>
+             </div>`
+        : tab === 'vip'
+          ? `
+            <div class="wallet-banner">
+              <div>
+                <div style="font-size:12px;color:var(--text-secondary)">Доступный баланс аккаунта</div>
+                <div class="wallet-amount tabular">${formatExactNumber(state.walletBalance)} ₽</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);margin-top:2px">
+                  ${state.subscription ? `Активна подписка ${escapeHtml(state.subscription.name)} до ${state.subscription.activeUntil}` : 'Подписка не активна'}
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-secondary btn-sm" data-action="topup-wallet" data-amount="300">+300 ₽</button>
+                <button class="btn btn-gold btn-sm" data-action="topup-wallet" data-amount="1000">+1 000 ₽</button>
+              </div>
+            </div>
+
+            <div class="vip-plans-grid">
+              ${VIP_PLANS.map((plan) => {
+                const isActive = state.subscription?.tier === plan.id;
+                return `
+                  <article class="plan-card plan-${plan.accent}">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                      <span class="badge ${plan.id === 'vip_plus' ? 'badge-vip-plus' : plan.id === 'vip_pro' ? 'badge-vip-pro' : 'badge-vip'}">${plan.badge}</span>
+                      ${isActive ? '<span class="delta-pill delta-good">Активен</span>' : ''}
+                    </div>
+                    <div>
+                      <h2 style="font-family:var(--font-display);font-size:19px">${escapeHtml(plan.name)}</h2>
+                      <p style="font-size:13px;color:var(--text-secondary);margin-top:4px">${escapeHtml(plan.tagline)}</p>
+                    </div>
+                    <div class="plan-price-row tabular">
+                      <span class="plan-price">${plan.priceRub} ₽</span>
+                      <span style="font-size:13px;color:var(--text-secondary)">/ ${plan.periodLabel}</span>
+                    </div>
+                    <ul class="plan-features">
+                      ${plan.features.map((f) => `<li>${icon('check', 15)}<span>${escapeHtml(f)}</span></li>`).join('')}
+                    </ul>
+                    <button
+                      class="btn ${plan.id === 'vip_plus' ? 'btn-primary' : plan.id === 'vip_pro' ? 'btn-gold' : 'btn-secondary'}"
+                      style="width:100%"
+                      data-action="buy-vip"
+                      data-tier="${plan.id}"
+                      ${isActive ? 'disabled' : ''}
+                    >
+                      ${icon('crown', 15)}
+                      <span>${isActive ? 'Уже подключён' : `Купить ${plan.name} — ${plan.priceRub} ₽`}</span>
+                    </button>
+                  </article>`;
+              }).join('')}
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title">История операций</div>
+              </div>
+              ${
+                state.walletHistory.length
+                  ? `<div class="tx-list">
+                      ${state.walletHistory
+                        .map(
+                          (tx) => `
+                          <div class="tx-row">
+                            <div>
+                              <strong>${escapeHtml(tx.title)}</strong>
+                              <span style="font-size:12px;color:var(--text-muted);margin-left:8px">${tx.time}</span>
+                            </div>
+                            <strong class="tabular" style="color:${tx.tone === 'plus' ? 'var(--accent-emerald)' : 'var(--text-primary)'}">${tx.amount}</strong>
+                          </div>`
+                        )
+                        .join('')}
+                    </div>`
+                  : '<div style="font-size:13px;color:var(--text-muted)">Операций пока нет.</div>'
+              }
+            </div>
+          `
+          : `
+            <div class="panel" style="max-width:560px">
+              <div class="panel-header">
+                <div class="panel-title">Данные аккаунта</div>
+              </div>
+              <form id="profile-settings-form" style="display:flex;flex-direction:column;gap:12px">
+                <div class="filter-group">
+                  <label class="filter-label">Игровой RP-никнейм</label>
+                  <input type="text" id="prof-nick" class="field-input" value="${escapeHtml(state.user.nick)}" required />
+                </div>
+                <div class="filter-group">
+                  <label class="filter-label">Основной сервер (01–33)</label>
+                  <select id="prof-server" class="field-select">${serverOpts}</select>
+                </div>
+                <div class="filter-group">
+                  <label class="filter-label">О себе (видно покупателям)</label>
+                  <textarea id="prof-bio" class="field-textarea" placeholder="Например: Торгую на ЦР и Vice City, отвечаю быстро.">${escapeHtml(state.user.bio || '')}</textarea>
+                </div>
+                <div style="display:flex;justify-content:flex-end">
+                  <button type="submit" class="btn btn-primary">Сохранить изменения</button>
+                </div>
+              </form>
+            </div>
+          `
     }
   `;
 }
@@ -793,31 +965,42 @@ export function renderVipView() {
     </div>
 
     <section class="wallet-banner" aria-label="Кошелёк и текущий статус">
-      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-        <div style="width:44px;height:44px;border-radius:12px;background:var(--accent-gold-soft);color:var(--accent-gold);display:grid;place-items:center">
-          ${icon('wallet', 22)}
-        </div>
-        <div>
-          <div style="font-size:12px;color:var(--text-secondary)">Ваш AM-Баланс</div>
-          <div class="wallet-amount tabular">${formatExactNumber(state.walletBalance)} ₽</div>
-        </div>
-        <div style="padding-left:14px;border-left:1px solid var(--border-subtle)">
-          <div style="font-size:12px;color:var(--text-secondary)">Текущая подписка</div>
-          <div style="font-size:14px;font-weight:700;margin-top:2px">
-            ${
-              state.subscription
-                ? `<span style="color:var(--accent-gold)">${escapeHtml(state.subscription.name)}</span> · до ${state.subscription.activeUntil}`
-                : 'Базовый аккаунт (бесплатно)'
-            }
+      ${
+        state.user
+          ? `
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+            <div style="width:44px;height:44px;border-radius:12px;background:var(--accent-gold-soft);color:var(--accent-gold);display:grid;place-items:center">
+              ${icon('wallet', 22)}
+            </div>
+            <div>
+              <div style="font-size:12px;color:var(--text-secondary)">AM-Баланс (${escapeHtml(state.user.nick)})</div>
+              <div class="wallet-amount tabular">${formatExactNumber(state.walletBalance)} ₽</div>
+            </div>
+            <div style="padding-left:14px;border-left:1px solid var(--border-subtle)">
+              <div style="font-size:12px;color:var(--text-secondary)">Текущая подписка</div>
+              <div style="font-size:14px;font-weight:700;margin-top:2px">
+                ${
+                  state.subscription
+                    ? `<span style="color:var(--accent-gold)">${escapeHtml(state.subscription.name)}</span> · до ${state.subscription.activeUntil}`
+                    : 'Базовый аккаунт'
+                }
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
 
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <span style="font-size:12px;color:var(--text-muted)">Пополнить (СБП / Карта):</span>
-        <button class="btn btn-secondary btn-sm" data-action="topup-wallet" data-amount="300">+300 ₽</button>
-        <button class="btn btn-gold btn-sm" data-action="topup-wallet" data-amount="1000">+1 000 ₽</button>
-      </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-secondary btn-sm" data-action="topup-wallet" data-amount="300">+300 ₽</button>
+            <button class="btn btn-gold btn-sm" data-action="topup-wallet" data-amount="1000">+1 000 ₽</button>
+          </div>
+          `
+          : `
+          <div>
+            <div style="font-size:15px;font-weight:700">Войдите в аккаунт, чтобы купить VIP</div>
+            <div style="font-size:13px;color:var(--text-secondary);margin-top:2px">Подписка привязывается к вашему Telegram-аккаунту и всем вашим объявлениям.</div>
+          </div>
+          <button class="btn btn-primary" data-action="open-auth-modal">${icon('telegram', 15)}<span>Войти через Telegram</span></button>
+          `
+      }
     </section>
 
     <section class="vip-plans-grid" aria-label="Тарифные планы VIP">
@@ -877,11 +1060,15 @@ export function renderVipView() {
             <div class="filter-group">
               <label class="filter-label">Выберите лот для автоотправки</label>
               <select id="autosend-listing-select" class="field-select">
-                ${state.listings
-                  .map(
-                    (l) => `<option value="${l.id}" ${l.id === targetLot?.id ? 'selected' : ''}>${escapeHtml(l.title)}</option>`
-                  )
-                  .join('')}
+                ${
+                  state.listings.length
+                    ? state.listings
+                        .map(
+                          (l) => `<option value="${l.id}" ${l.id === targetLot?.id ? 'selected' : ''}>${escapeHtml(l.title)}</option>`
+                        )
+                        .join('')
+                    : '<option value="">Сначала подайте объявление</option>'
+                }
               </select>
             </div>
             <div class="filter-group">
