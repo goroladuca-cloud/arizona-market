@@ -205,7 +205,9 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                 import bot as tg_bot
                 client = tg_bot.TelegramBot(token)
                 try:
-                    if "message" in upd:
+                    if "pre_checkout_query" in upd:
+                        tg_bot.handle_pre_checkout(client, upd["pre_checkout_query"])
+                    elif "message" in upd:
                         tg_bot.handle_message(client, upd["message"])
                     elif "callback_query" in upd:
                         tg_bot.handle_callback(client, upd["callback_query"])
