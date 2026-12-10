@@ -51,6 +51,8 @@ export const state = {
   chats: saved?.chats || structuredClone(INITIAL_CHATS),
   activeChatId: saved?.chats?.[0]?.id || null,
   selectedAnalyticsId: 'an-1',
+  analyticsQuery: '',
+  analyticsCategory: 'all',
   filters: {
     serverId: 'all',
     category: 'all',
@@ -130,8 +132,8 @@ export function getSeller(sellerId) {
     nick: 'Player_Arizona',
     tg: '@arizona_player',
     serverId: '01',
-    rating: 4.8,
-    deals: 12,
+    rating: 0,
+    deals: 0,
     verified: false,
     online: true,
     joined: '2026',
@@ -331,18 +333,19 @@ export function applySavedSearch(id) {
 export function loginWithTelegram({ nick, tg, serverId }) {
   const cleanNick = nick.trim() || 'Arizona_Player';
   const cleanTg = tg.trim().startsWith('@') ? tg.trim() : `@${tg.trim() || 'arizona_user'}`;
+  const existing = state.sellers['user-me'];
   const userObj = {
     id: 'user-me',
     nick: cleanNick,
     tg: cleanTg,
     serverId: serverId || '07',
-    rating: 5.0,
-    deals: 14,
+    rating: existing?.rating ?? 0,
+    deals: existing?.deals ?? 0,
     verified: true,
     online: true,
-    joined: 'Декабрь 2026',
-    bio: 'Авторизован через Telegram-бота @arizonamarket_bot.',
-    reviews: [],
+    joined: existing?.joined || new Date().toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }),
+    bio: existing?.bio || '',
+    reviews: existing?.reviews || [],
   };
   state.user = userObj;
   state.sellers[userObj.id] = userObj;
@@ -481,20 +484,24 @@ export function sendChatMessage(chatId, text) {
 }
 
 export function addSellerReview(sellerId, rating, text) {
-  const seller = state.sellers[sellerId];
+  const seller = state.sellers[sellerId] || (state.user?.id === sellerId ? state.user : null);
   if (!seller || !text.trim()) return;
   const author = state.user ? state.user.nick : 'Guest_Arizona';
   seller.reviews = seller.reviews || [];
+  const score = Math.min(5, Math.max(1, Number(rating) || 5));
   seller.reviews.unshift({
     id: 'rev-' + Date.now(),
     author,
-    rating: Number(rating) || 5,
+    rating: score,
     date: 'Только что',
     text: text.trim(),
   });
+  seller.deals = (seller.deals || 0) + 1;
   const total = seller.reviews.reduce((sum, r) => sum + r.rating, 0);
   seller.rating = Number((total / seller.reviews.length).toFixed(2));
-  seller.deals += 1;
+  if (state.user && state.user.id === sellerId) {
+    state.user = seller;
+  }
   notify();
 }
 
