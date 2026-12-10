@@ -42,9 +42,56 @@ SERVERS_MAP = {
 
 SITE_URL = "https://arizona-market.onrender.com"
 MIRROR_URL = "https://arizona-market-mirror.onrender.com"
+DEFAULT_VC_RATE = 105
+
+PRICES_DB = [
+    ("Огненная кирка (сток)", 32_000_000, "30–34 млн VC$"),
+    ("Огненная кирка (+15/+16)", 39_500_000, "37.5–43 млн VC$"),
+    ("Магический шар #1–#7 (+16)", 13_500_000, "12.2–14.8 млн VC$"),
+    ("Энергетический шар (+16)", 28_500_000, "26.8–30.2 млн VC$"),
+    ("Русский боевой топор (+16)", 10_800_000, "9.9–11.6 млн VC$"),
+    ("Вечная ADD VIP (сертификат)", 4_400_000, "4.05–4.75 млн VC$"),
+    ("ADD VIP (30 дней)", 1_650_000, "1.5–1.8 млн VC$"),
+    ("Супер-грабли (+12)", 1_950_000, "1.75–2.15 млн VC$"),
+    ("Скин Хикка ID 708 (+12 / Бег CJ)", 2_650_000, "2.35–2.95 млн VC$"),
+    ("Brabus 700 (ФТ+ / ТТ2)", 8_200_000, "7.5–9.1 млн VC$"),
+    ("Bugatti Bolide (Лимитка)", 24_500_000, "23–26.2 млн VC$"),
+    ("Видеокарта BTC 7 LVL", 680_000, "620–740 тыс VC$"),
+    ("Видеокарта BTC 10 LVL", 4_350_000, "4.1–4.6 млн VC$"),
+    ("TwinTurbo 2 LVL (TT2)", 2_850_000, "2.65–3.05 млн VC$"),
+    ("Охранник (+25% к ЗП орг)", 6_400_000, "5.8–7.1 млн VC$"),
+]
 
 # In-memory onboarding state: { tg_id: { "step": "nick"|"server", "pending_code": "ARZ-...", "nick": "..." } }
 USER_FLOW = {}
+
+
+def fmt_compact(num: int) -> str:
+    if num >= 1_000_000_000:
+        return f"{num / 1_000_000_000:.2f}".rstrip("0").rstrip(".") + " млрд"
+    if num >= 1_000_000:
+        return f"{num / 1_000_000:.2f}".rstrip("0").rstrip(".") + " млн"
+    if num >= 1_000:
+        return f"{round(num / 1_000)} тыс"
+    return str(num)
+
+
+def parse_short_amount(raw: str) -> int | None:
+    s = raw.lower().replace(" ", "").replace(",", ".").replace("$", "").replace("vc", "").replace("sa", "")
+    mult = 1
+    if s.endswith("ккк") or s.endswith("kkk") or s.endswith("b"):
+        mult = 1_000_000_000
+        s = re.sub(r"(ккк|kkk|b)$", "", s)
+    elif s.endswith("кк") or s.endswith("kk") or s.endswith("m") or s.endswith("млн"):
+        mult = 1_000_000
+        s = re.sub(r"(кк|kk|m|млн)$", "", s)
+    elif s.endswith("к") or s.endswith("k") or s.endswith("тыс"):
+        mult = 1_000
+        s = re.sub(r"(к|k|тыс)$", "", s)
+    try:
+        return int(float(s) * mult)
+    except ValueError:
+        return None
 
 
 class TelegramBot:
@@ -211,6 +258,65 @@ def handle_message(bot: TelegramBot, msg: dict):
                 f"Для входа на сайт отправьте сюда код вида <code>ARZ-123456</code> или перейдите по кнопке ниже.",
                 reply_markup=main_menu_keyboard(),
             )
+        return
+
+    # /price <query>
+    if text.startswith("/price"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2:
+            top_lines = "\n".join(
+                f"• <b>{name}</b> — {fmt_compact(vc)} VC$ (~{fmt_compact(vc * DEFAULT_VC_RATE)} SA$)"
+                for name, vc, _ in PRICES_DB[:6]
+            )
+            bot.send_message(
+                chat_id,
+                f"<b>Цены Arizona RP (Vice City)</b>\n\n"
+                f"<blockquote>{top_lines}</blockquote>\n\n"
+                f"Поиск по названию: <code>/price кирка</code> или <code>/price add</code>",
+            )
+            return
+        q = parts[1].strip().lower()
+        hits = [item for item in PRICES_DB if q in item[0].lower()]
+        if not hits:
+            bot.send_message(
+                chat_id,
+                f"По запросу <code>{parts[1].strip()}</code> ничего не найдено. Попробуйте: <code>кирка</code>, <code>шар</code>, <code>add</code>, <code>brabus</code>, <code>видеокарта</code>.",
+            )
+            return
+        lines = "\n".join(
+            f"• <b>{name}</b>\n  Средняя: <b>{fmt_compact(vc)} VC$</b> (~{fmt_compact(vc * DEFAULT_VC_RATE)} SA$)\n  Коридор: {rng}"
+            for name, vc, rng in hits[:6]
+        )
+        bot.send_message(
+            chat_id,
+            f"<b>Результаты по «{parts[1].strip()}»</b>\n\n<blockquote>{lines}</blockquote>",
+        )
+        return
+
+    # /vc <amount>
+    if text.startswith("/vc"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2:
+            bot.send_message(
+                chat_id,
+                f"<b>Конвертер Vice City</b> (курс 1 VC$ = {DEFAULT_VC_RATE} SA$)\n\n"
+                f"Пример: <code>/vc 15кк</code> или <code>/vc 4400000</code>",
+            )
+            return
+        val = parse_short_amount(parts[1].strip())
+        if not val or val <= 0:
+            bot.send_message(chat_id, "Укажите сумму, например: <code>/vc 15кк</code> или <code>/vc 500к</code>")
+            return
+        to_sa = val * DEFAULT_VC_RATE
+        to_vc = round(val / DEFAULT_VC_RATE)
+        bot.send_message(
+            chat_id,
+            f"<b>Конвертер VC$ ↔ SA$</b> (курс 1:{DEFAULT_VC_RATE})\n\n"
+            f"<blockquote>"
+            f"<b>{fmt_compact(val)} VC$</b> = <b>{fmt_compact(to_sa)} SA$</b>\n"
+            f"<b>{fmt_compact(val)} SA$</b> = <b>{fmt_compact(to_vc)} VC$</b>"
+            f"</blockquote>",
+        )
         return
 
     # /site
