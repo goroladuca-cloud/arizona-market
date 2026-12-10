@@ -18,11 +18,16 @@ import urllib.request
 from db import (
     cancel_auth_session,
     confirm_auth_session,
+    create_db_listing,
+    delete_db_listing,
     get_auth_session,
     get_or_create_wallet,
     get_setting,
     get_user_by_tg_id,
     init_db,
+    list_db_listings,
+    list_user_db_listings,
+    list_user_payments,
     load_env_file,
     mark_payment_cancelled,
     mark_payment_paid,
@@ -182,13 +187,125 @@ def main_menu_keyboard():
     return {
         "inline_keyboard": [
             [{"text": "Открыть Arizona RP Market", "url": SITE_URL}],
-            [{"text": "Купить VIP / Пополнить баланс", "callback_data": "shop:open"}],
             [
+                {"text": "Подать объявление", "callback_data": "menu:post"},
+                {"text": "Рынок / Поиск", "callback_data": "menu:market"},
+            ],
+            [
+                {"text": "Кошелёк и VIP", "callback_data": "menu:wallet"},
+                {"text": "Цены Vice City", "callback_data": "menu:prices"},
+            ],
+            [
+                {"text": "Мои лоты", "callback_data": "menu:my"},
                 {"text": "Мой профиль", "callback_data": "menu:profile"},
-                {"text": "Сменить сервер", "callback_data": "menu:server"},
             ],
         ]
     }
+
+
+POST_CATEGORIES = [
+    ("accessories", "Аксессуары ЦР"),
+    ("vehicles", "Автобазар"),
+    ("houses", "Дома"),
+    ("businesses", "Бизнесы"),
+    ("skins", "Скины"),
+    ("guards", "Охранники"),
+    ("resources", "Ресурсы и VIP"),
+    ("services", "Аренда"),
+]
+
+
+def post_category_keyboard():
+    rows = []
+    for i in range(0, len(POST_CATEGORIES), 2):
+        chunk = POST_CATEGORIES[i : i + 2]
+        rows.append([{"text": label, "callback_data": f"postcat:{cid}"} for cid, label in chunk])
+    rows.append([{"text": "Отмена", "callback_data": "post:cancel"}])
+    return {"inline_keyboard": rows}
+
+
+def send_wallet_summary(bot: TelegramBot, chat_id: int, tg_id: int):
+    wallet = get_or_create_wallet(tg_id)
+    txs = list_user_payments(tg_id, limit=5)
+    vip_str = f"{wallet['vip_tier'].upper()} (до {wallet['vip_until']})" if wallet.get("vip_tier") else "Нет"
+    tx_lines = (
+        "\n".join(
+            f"• <code>{t['id']}</code> — {t['amount_rub']} ₽ ({t['provider']}, {t['status']})"
+            for t in txs
+        )
+        if txs
+        else "Операций пока нет."
+    )
+    bot.send_message(
+        chat_id,
+        f"<b>Кошелёк Arizona RP Market</b>\n\n"
+        f"<blockquote>"
+        f"AM-Баланс: <b>{wallet['balance_rub']} ₽</b>\n"
+        f"Статус VIP: <b>{vip_str}</b>"
+        f"</blockquote>\n\n"
+        f"<b>Последние операции:</b>\n{tx_lines}",
+        reply_markup={
+            "inline_keyboard": [
+                [{"text": "Купить VIP / Пополнить баланс", "callback_data": "shop:open"}],
+                [{"text": "Открыть сайт", "url": SITE_URL}],
+            ]
+        },
+    )
+
+
+def send_market_feed(bot: TelegramBot, chat_id: int, query: str = ""):
+    lots = list_db_listings(query=query, limit=8)
+    if not lots:
+        msg = f"По запросу <code>{query}</code> лотов нет." if query else "Активных лотов пока нет. Вы можете подать первый через /post!"
+        bot.send_message(
+            chat_id,
+            f"<b>Рынок Arizona RP</b>\n\n{msg}",
+            reply_markup={"inline_keyboard": [[{"text": "Подать объявление", "callback_data": "menu:post"}]]},
+        )
+        return
+    lines = []
+    for l in lots:
+        srv = SERVERS_MAP.get(l["server_id"], l["server_id"])
+        vc = round(l["price_sa"] / DEFAULT_VC_RATE)
+        lines.append(
+            f"• <b>{l['title']}</b>\n"
+            f"  Цена: <b>{fmt_compact(l['price_sa'])} SA$</b> (~{fmt_compact(vc)} VC$) · {srv}\n"
+            f"  Продавец: {l['seller_nick']} ({l['seller_tg']})"
+        )
+    header = f"Поиск на рынке: «{query}»" if query else "Свежие лоты Arizona RP Market"
+    bot.send_message(
+        chat_id,
+        f"<b>{header}</b>\n\n<blockquote>" + "\n\n".join(lines) + "</blockquote>\n\nПоиск по названию: <code>/market кирка</code>",
+        reply_markup={
+            "inline_keyboard": [
+                [{"text": "Подать своё объявление", "callback_data": "menu:post"}],
+                [{"text": "Открыть каталог на сайте", "url": SITE_URL}],
+            ]
+        },
+    )
+
+
+def send_my_lots(bot: TelegramBot, chat_id: int, tg_id: int):
+    lots = list_user_db_listings(tg_id, limit=10)
+    if not lots:
+        bot.send_message(
+            chat_id,
+            "<b>Мои объявления</b>\n\nУ вас пока нет активных лотов.",
+            reply_markup={"inline_keyboard": [[{"text": "Подать объявление", "callback_data": "menu:post"}]]},
+        )
+        return
+    kb = []
+    lines = []
+    for l in lots:
+        srv = SERVERS_MAP.get(l["server_id"], l["server_id"])
+        lines.append(f"• <b>{l['title']}</b> — {fmt_compact(l['price_sa'])} SA$ ({srv})")
+        kb.append([{"text": f"Удалить: {l['title'][:24]}", "callback_data": f"mydel:{l['id']}"}])
+    kb.append([{"text": "+ Подать ещё", "callback_data": "menu:post"}])
+    bot.send_message(
+        chat_id,
+        "<b>Мои объявления</b>\n\n<blockquote>" + "\n".join(lines) + "</blockquote>",
+        reply_markup={"inline_keyboard": kb},
+    )
 
 
 SHOP_ITEMS = {
@@ -401,6 +518,68 @@ def handle_message(bot: TelegramBot, msg: dict):
         )
         return
 
+    # /post — подать объявление прямо в боте
+    if text == "/post":
+        if not user:
+            start_registration(bot, chat_id, tg_id)
+            return
+        USER_FLOW[tg_id] = {"step": "post_cat"}
+        bot.send_message(
+            chat_id,
+            "<b>Подача объявления</b>\n\nВыберите категорию товара:",
+            reply_markup=post_category_keyboard(),
+        )
+        return
+
+    # /market [запрос] — просмотр и поиск лотов
+    if text.startswith("/market"):
+        parts = text.split(maxsplit=1)
+        q = parts[1].strip() if len(parts) > 1 else ""
+        send_market_feed(bot, chat_id, q)
+        return
+
+    # /my — мои объявления
+    if text == "/my":
+        send_my_lots(bot, chat_id, tg_id)
+        return
+
+    # /wallet — кошелёк и VIP
+    if text == "/wallet":
+        send_wallet_summary(bot, chat_id, tg_id)
+        return
+
+    # /calc <скупка> <продажа> — калькулятор перекупа (в VC$)
+    if text.startswith("/calc"):
+        parts = text.split()
+        if len(parts) < 3:
+            bot.send_message(
+                chat_id,
+                "<b>Калькулятор перекупа (VC$)</b>\n\n"
+                "Пример: <code>/calc 15кк 16.5кк</code>\n"
+                "Посчитает чистую прибыль с комиссией ЦР (2% ADD VIP и 4% обычная).",
+            )
+            return
+        buy_v = parse_short_amount(parts[1])
+        sell_v = parse_short_amount(parts[2])
+        if not buy_v or not sell_v or buy_v <= 0:
+            bot.send_message(chat_id, "Укажите две суммы, например: <code>/calc 15кк 16.5кк</code>")
+            return
+        p_add = sell_v - buy_v - round(sell_v * 0.02)
+        p_std = sell_v - buy_v - round(sell_v * 0.04)
+        roi = (p_add / buy_v) * 100
+        bot.send_message(
+            chat_id,
+            f"<b>Расчёт перекупа</b>\n\n"
+            f"<blockquote>"
+            f"Скупка: <b>{fmt_compact(buy_v)} VC$</b>\n"
+            f"Продажа: <b>{fmt_compact(sell_v)} VC$</b>\n\n"
+            f"С ADD VIP (2%): <b>{'+' if p_add >= 0 else ''}{fmt_compact(p_add)} VC$</b> (~{fmt_compact(p_add * DEFAULT_VC_RATE)} SA$)\n"
+            f"Обычная лавка (4%): <b>{'+' if p_std >= 0 else ''}{fmt_compact(p_std)} VC$</b>\n"
+            f"Окупаемость (ROI): <b>{roi:.1f}%</b>"
+            f"</blockquote>",
+        )
+        return
+
     # /buy — встроенный магазин VIP и пополнения баланса прямо в боте
     if text in ("/buy", "/pay", "/vip"):
         bot.send_message(
@@ -499,6 +678,64 @@ def handle_message(bot: TelegramBot, msg: dict):
     # Check if user is in registration flow
     flow = USER_FLOW.get(tg_id)
     if flow:
+        if flow["step"] == "post_title":
+            if len(text) < 3 or len(text) > 90:
+                bot.send_message(chat_id, "Название должно быть от 3 до 90 символов. Попробуйте снова:")
+                return
+            flow["title"] = text
+            flow["step"] = "post_price"
+            bot.send_message(
+                chat_id,
+                "Укажите цену (можно с валютой, например: <code>15кк VC</code> или <code>500кк SA</code>):",
+            )
+            return
+
+        if flow["step"] == "post_price":
+            val = parse_short_amount(text)
+            if not val or val <= 0:
+                bot.send_message(chat_id, "Не понял сумму. Пример: <code>15кк VC</code> или <code>850кк SA</code>:")
+                return
+            is_vc = "vc" in text.lower() or "вс" in text.lower()
+            flow["currency"] = "VC$" if is_vc else "SA$"
+            flow["price_sa"] = val * DEFAULT_VC_RATE if is_vc else val
+            flow["step"] = "post_desc"
+            bot.send_message(
+                chat_id,
+                "Напишите короткое описание (заточка, тюнинг, торг, перегон на VC):",
+            )
+            return
+
+        if flow["step"] == "post_desc":
+            saved_user = user or {"rp_nick": first_name or "Player", "tg_username": username or f"id{tg_id}", "server_id": "vc"}
+            lot = create_db_listing(
+                title=flow["title"],
+                category=flow.get("category", "accessories"),
+                deal_type="sell",
+                server_id=saved_user.get("server_id", "vc"),
+                price_sa=flow["price_sa"],
+                currency=flow.get("currency", "SA$"),
+                description=text,
+                seller_tg_id=tg_id,
+                seller_nick=saved_user["rp_nick"],
+                seller_tg=f"@{saved_user['tg_username'].lstrip('@')}",
+            )
+            USER_FLOW.pop(tg_id, None)
+            srv_name = SERVERS_MAP.get(lot["server_id"], lot["server_id"])
+            vc_price = round(lot["price_sa"] / DEFAULT_VC_RATE)
+            vr_str = f"/vr [Продам] {lot['title']} | {fmt_compact(lot['price_sa'])} SA$ ({fmt_compact(vc_price)} VC$) | {srv_name} | ТГ: {lot['seller_tg']}"
+            bot.send_message(
+                chat_id,
+                f"<b>Объявление опубликовано!</b>\n\n"
+                f"<blockquote>"
+                f"<b>{lot['title']}</b>\n"
+                f"Цена: {fmt_compact(lot['price_sa'])} SA$ (~{fmt_compact(vc_price)} VC$)\n"
+                f"Сервер: {srv_name}"
+                f"</blockquote>\n\n"
+                f"Готовая строка для игрового /vr:\n<code>{vr_str}</code>",
+                reply_markup=main_menu_keyboard(),
+            )
+            return
+
         if flow["step"] == "nick":
             if not re.match(r"^[A-Za-z0-9_]{3,24}$", text):
                 bot.send_message(
@@ -557,6 +794,64 @@ def handle_callback(bot: TelegramBot, cb: dict):
     tg_id = from_user.get("id")
     username = from_user.get("username") or ""
     first_name = from_user.get("first_name") or ""
+
+    if data == "menu:post":
+        bot.answer_callback(cb_id)
+        user = get_user_by_tg_id(tg_id)
+        if not user:
+            start_registration(bot, chat_id, tg_id)
+            return
+        USER_FLOW[tg_id] = {"step": "post_cat"}
+        bot.send_message(chat_id, "<b>Подача объявления</b>\n\nВыберите категорию товара:", reply_markup=post_category_keyboard())
+        return
+
+    if data == "post:cancel":
+        USER_FLOW.pop(tg_id, None)
+        bot.answer_callback(cb_id, "Отменено")
+        bot.send_message(chat_id, "Подача объявления отменена.", reply_markup=main_menu_keyboard())
+        return
+
+    if data.startswith("postcat:"):
+        cat = data.split(":", 1)[1]
+        USER_FLOW[tg_id] = {"step": "post_title", "category": cat}
+        bot.answer_callback(cb_id)
+        bot.send_message(chat_id, "Введите название лота (например: <code>Магический шар #3 +16</code>):")
+        return
+
+    if data == "menu:market":
+        bot.answer_callback(cb_id)
+        send_market_feed(bot, chat_id)
+        return
+
+    if data == "menu:my":
+        bot.answer_callback(cb_id)
+        send_my_lots(bot, chat_id, tg_id)
+        return
+
+    if data.startswith("mydel:"):
+        lot_id = data.split(":", 1)[1]
+        ok = delete_db_listing(lot_id, tg_id)
+        bot.answer_callback(cb_id, "Объявление удалено" if ok else "Не найдено")
+        if ok:
+            send_my_lots(bot, chat_id, tg_id)
+        return
+
+    if data == "menu:wallet":
+        bot.answer_callback(cb_id)
+        send_wallet_summary(bot, chat_id, tg_id)
+        return
+
+    if data == "menu:prices":
+        bot.answer_callback(cb_id)
+        top_lines = "\n".join(
+            f"• <b>{name}</b> — {fmt_compact(vc)} VC$ (~{fmt_compact(vc * DEFAULT_VC_RATE)} SA$)"
+            for name, vc, _ in PRICES_DB[:8]
+        )
+        bot.send_message(
+            chat_id,
+            f"<b>Цены Arizona RP (Vice City)</b>\n\n<blockquote>{top_lines}</blockquote>\n\nПоиск: <code>/price кирка</code> · Конвертер: <code>/vc 15кк</code>",
+        )
+        return
 
     if data == "shop:open":
         bot.answer_callback(cb_id)
