@@ -256,21 +256,6 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             )
             return
 
-        if parsed.path == "/api/auth/demo-confirm":
-            data = self.read_json_body()
-            code = (data.get("code") or "").strip()
-            nick = (data.get("nick") or "Alex_Mercer").strip()
-            tg = (data.get("tg") or "@alex_arizona").strip()
-            server_id = (data.get("serverId") or "07").strip()
-            if not code:
-                code, _ = create_auth_session()
-            demo_tg_id = 900000001
-            upsert_user(demo_tg_id, tg, nick, nick, server_id)
-            ok, msg = confirm_auth_session(code, demo_tg_id, tg, nick, server_id)
-            session = get_auth_session(code)
-            self.send_json(200 if ok else 400, {"ok": ok, "message": msg, "session": session})
-            return
-
         self.send_json(404, {"error": "Not found"})
 
 
