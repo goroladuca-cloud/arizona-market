@@ -2,15 +2,15 @@
 Arizona RP Market — Payment Gateways Engine (Zero external dependencies)
 
 Поддерживаемые платёжные шлюзы:
-1. CryptoBot (Crypto Pay API: USDT, TON, BTC, P2P RUB) -> CRYPTO_PAY_TOKEN
-2. ЮKassa (СБП, Мир, Visa, MasterCard) -> YOOKASSA_SHOP_ID + YOOKASSA_SECRET_KEY
-3. Прямой перевод СБП с подтверждением администратора в Telegram -> ADMIN_TG_ID + SBP_REQUISITES
-4. Тестовый шлюз (Sandbox) — работает сразу для проверки без API-ключей.
+1. Telegram Stars (XTR) — мгновенная оплата звёздами Telegram через @arizona_market_auth_bot
+2. CryptoBot (Crypto Pay API: USDT, TON, BTC, P2P BYN/RUB) -> CRYPTO_PAY_TOKEN
+3. Прямой перевод (карта РБ / СБП) с подтверждением администратора в Telegram -> ADMIN_TG_ID + SBP_REQUISITES
 """
 import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import urllib.error
 import urllib.request
@@ -22,41 +22,42 @@ from db import (
     mark_payment_paid,
 )
 
+RUB_PER_STAR = 1.8  # ~1.8 RUB per 1 Telegram Star
+
+
+def rub_to_stars(amount_rub: int) -> int:
+    return max(1, math.ceil(int(amount_rub) / RUB_PER_STAR))
+
 
 def get_payment_providers_config():
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     crypto_token = os.environ.get("CRYPTO_PAY_TOKEN", "").strip()
-    yk_shop = os.environ.get("YOOKASSA_SHOP_ID", "").strip()
-    yk_secret = os.environ.get("YOOKASSA_SECRET_KEY", "").strip()
     admin_tg = os.environ.get("ADMIN_TG_ID", "").strip()
     sbp_req = os.environ.get("SBP_REQUISITES", "").strip()
 
-    return {
+    providers = {
+        "stars": {
+            "id": "stars",
+            "name": "Telegram Stars (Звёзды)",
+            "subtitle": "Оплата звёздами прямо в Telegram (~1.8 ₽ = 1 ⭐)",
+            "configured": bool(tg_token),
+        },
         "cryptobot": {
             "id": "cryptobot",
-            "name": "CryptoBot (USDT / TON / P2P)",
-            "subtitle": "Мгновенная оплата через Telegram",
+            "name": "CryptoBot (USDT / TON / BTC)",
+            "subtitle": "Криптовалюта и P2P (вывод в Беларусь и СНГ)",
             "configured": bool(crypto_token),
         },
-        "yookassa": {
-            "id": "yookassa",
-            "name": "СБП и Карты РФ (ЮKassa)",
-            "subtitle": "Мир, Visa, MasterCard, СБП QR",
-            "configured": bool(yk_shop and yk_secret),
-        },
-        "sbp_manual": {
-            "id": "sbp_manual",
-            "name": "Прямой перевод СБП",
-            "subtitle": "Проверка оплаты через бота",
-            "configured": bool(admin_tg and sbp_req),
-            "requisites": sbp_req or "Укажите SBP_REQUISITES и ADMIN_TG_ID в .env / Render",
-        },
-        "sandbox": {
-            "id": "sandbox",
-            "name": "Тестовая оплата (Sandbox)",
-            "subtitle": "Мгновенная проверка шлюза без списания",
-            "configured": True,
-        },
     }
+    if admin_tg and sbp_req:
+        providers["sbp_manual"] = {
+            "id": "sbp_manual",
+            "name": "Перевод на карту (РБ / СБП)",
+            "subtitle": "Проверка оплаты через бота",
+            "configured": True,
+            "requisites": sbp_req,
+        }
+    return providers
 
 
 def _http_json(url, method="GET", payload=None, headers=None, timeout=15):
@@ -73,6 +74,34 @@ def _http_json(url, method="GET", payload=None, headers=None, timeout=15):
         return {"ok": False, "error": f"HTTP {e.code}: {body[:200]}"}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+# ==================== TELEGRAM STARS (XTR) ====================
+
+def create_stars_invoice_link(amount_rub, title, description, pay_id):
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        return None, "TELEGRAM_BOT_TOKEN не настроен"
+    stars_amount = rub_to_stars(amount_rub)
+    res = _http_json(
+        f"https://api.telegram.org/bot{token}/createInvoiceLink",
+        method="POST",
+        payload={
+            "title": title[:32],
+            "description": description[:255],
+            "payload": pay_id,
+            "provider_token": "",
+            "currency": "XTR",
+            "prices": [{"label": title[:32], "amount": stars_amount}],
+        },
+    )
+    if res.get("ok") and res.get("result"):
+        return {
+            "external_id": f"XTR:{stars_amount}",
+            "pay_url": res["result"],
+            "stars": stars_amount,
+        }, None
+    return None, res.get("description") or res.get("error") or "Ошибка Telegram Stars API"
 
 
 # ==================== CRYPTOBOT (Crypto Pay API) ====================
@@ -191,27 +220,43 @@ def start_payment(user_tg_id, user_nick, amount_rub, provider, purpose="topup", 
     pay_url = ""
     actual_provider = provider
 
-    if provider == "cryptobot":
+    if provider == "stars":
+        record = create_payment_record(
+            user_tg_id=user_tg_id,
+            user_nick=user_nick,
+            amount_rub=amount_rub,
+            provider="stars",
+            purpose=purpose,
+        )
+        inv, err = create_stars_invoice_link(
+            amount_rub,
+            f"Arizona RP Market",
+            purpose_label,
+            record["id"],
+        )
+        if not inv:
+            return None, f"Ошибка Telegram Stars: {err}"
+        from db import get_conn
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE payments SET external_id = ?, pay_url = ? WHERE id = ?",
+                (inv["external_id"], inv["pay_url"], record["id"]),
+            )
+            conn.commit()
+        return get_payment(record["id"]), None
+
+    elif provider == "cryptobot":
         inv, err = create_cryptobot_invoice(amount_rub, purpose_label, f"{user_tg_id}:{purpose}")
         if inv:
             external_id = inv["external_id"]
             pay_url = inv["pay_url"]
         else:
-            return None, f"CryptoBot не подключён ({err}). Добавьте CRYPTO_PAY_TOKEN или выберите Тестовую оплату."
-
-    elif provider == "yookassa":
-        inv, err = create_yookassa_payment(amount_rub, purpose_label, site_url)
-        if inv:
-            external_id = inv["external_id"]
-            pay_url = inv["pay_url"]
-        else:
-            return None, f"ЮKassa не подключена ({err}). Добавьте ключи ЮKassa или выберите Тестовую оплату."
+            return None, f"CryptoBot не подключён ({err})."
 
     elif provider == "sbp_manual":
-        # Notify admin in Telegram with inline approve/reject buttons if ADMIN_TG_ID is set
         pass
     else:
-        actual_provider = "sandbox"
+        return None, "Выберите доступный способ оплаты (Telegram Stars или CryptoBot)."
 
     record = create_payment_record(
         user_tg_id=user_tg_id,
