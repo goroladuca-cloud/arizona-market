@@ -13,9 +13,19 @@ from db import (
     confirm_auth_session,
     create_auth_session,
     get_auth_session,
+    get_or_create_wallet,
+    get_payment_by_external,
     init_db,
+    list_user_payments,
     load_env_file,
+    mark_payment_paid,
     upsert_user,
+)
+from payments import (
+    get_payment_providers_config,
+    start_payment,
+    sync_payment_status,
+    verify_cryptobot_signature,
 )
 
 load_env_file()
@@ -70,6 +80,36 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json(200, {"status": "ok"})
             return
 
+        if parsed.path == "/api/payments/providers":
+            self.send_json(200, get_payment_providers_config())
+            return
+
+        if parsed.path == "/api/wallet":
+            qs = urllib.parse.parse_qs(parsed.query)
+            tg_id = (qs.get("tg_id") or [""])[0]
+            if not tg_id:
+                self.send_json(400, {"error": "Missing tg_id"})
+                return
+            wallet = get_or_create_wallet(tg_id)
+            history = list_user_payments(tg_id)
+            self.send_json(200, {"wallet": wallet, "payments": history})
+            return
+
+        if parsed.path == "/api/payments/status":
+            qs = urllib.parse.parse_qs(parsed.query)
+            pay_id = (qs.get("id") or [""])[0]
+            if not pay_id:
+                self.send_json(400, {"error": "Missing id"})
+                return
+            record, wallet = sync_payment_status(pay_id)
+            if not record:
+                self.send_json(404, {"error": "Payment not found"})
+                return
+            if wallet is None:
+                wallet = get_or_create_wallet(record["user_tg_id"])
+            self.send_json(200, {"payment": record, "wallet": wallet})
+            return
+
         if parsed.path == "/api/bot-info":
             self.send_json(200, get_bot_config())
             return
@@ -91,6 +131,69 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path == "/api/payments/create":
+            data = self.read_json_body()
+            user_tg_id = str(data.get("userTgId") or "").strip()
+            user_nick = str(data.get("userNick") or "Player").strip()
+            amount_rub = int(data.get("amountRub") or 0)
+            provider = str(data.get("provider") or "sandbox").strip()
+            purpose = str(data.get("purpose") or "topup").strip()
+            if not user_tg_id:
+                self.send_json(401, {"error": "Войдите в аккаунт для оплаты"})
+                return
+            site_url = os.environ.get("RENDER_EXTERNAL_URL", "https://arizona-market.onrender.com").rstrip("/")
+            record, err = start_payment(user_tg_id, user_nick, amount_rub, provider, purpose, site_url)
+            if err:
+                self.send_json(400, {"error": err})
+                return
+            self.send_json(200, {"ok": True, "payment": record})
+            return
+
+        if parsed.path == "/api/payments/confirm-sandbox":
+            data = self.read_json_body()
+            pay_id = str(data.get("id") or "").strip()
+            if not pay_id:
+                self.send_json(400, {"error": "Missing id"})
+                return
+            ok, pay, wallet = mark_payment_paid(pay_id)
+            if not ok:
+                self.send_json(404, {"error": "Платёж не найден"})
+                return
+            self.send_json(200, {"ok": True, "payment": pay, "wallet": wallet})
+            return
+
+        if parsed.path == "/api/payments/webhook/cryptobot":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length) if length > 0 else b""
+            sig = self.headers.get("Crypto-Pay-API-Signature", "")
+            if not verify_cryptobot_signature(raw, sig):
+                self.send_json(403, {"error": "Invalid signature"})
+                return
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                if body.get("update_type") == "invoice_paid":
+                    inv_id = str(body.get("payload", {}).get("invoice_id", ""))
+                    rec = get_payment_by_external("cryptobot", inv_id)
+                    if rec:
+                        mark_payment_paid(rec["id"])
+            except Exception as exc:
+                print(f"[CryptoBot webhook error] {exc}")
+            self.send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/payments/webhook/yookassa":
+            body = self.read_json_body()
+            try:
+                if body.get("event") == "payment.succeeded":
+                    ext_id = str(body.get("object", {}).get("id", ""))
+                    rec = get_payment_by_external("yookassa", ext_id)
+                    if rec:
+                        mark_payment_paid(rec["id"])
+            except Exception as exc:
+                print(f"[YooKassa webhook error] {exc}")
+            self.send_json(200, {"ok": True})
+            return
 
         if parsed.path == "/api/tg-webhook":
             token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
