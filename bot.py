@@ -356,6 +356,7 @@ def main():
         sys.exit(1)
 
     bot = TelegramBot(token)
+    bot.call("deleteWebhook", {"drop_pending_updates": False}, timeout=15)
     me = bot.call("getMe", timeout=15)
     if not me or not me.get("ok"):
         print("Не удалось подключиться к Telegram Bot API. Проверьте TELEGRAM_BOT_TOKEN.")
