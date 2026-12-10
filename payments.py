@@ -33,10 +33,8 @@ def rub_to_stars(amount_rub: int) -> int:
 def get_payment_providers_config():
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     crypto_token = os.environ.get("CRYPTO_PAY_TOKEN", "").strip()
-    admin_tg = os.environ.get("ADMIN_TG_ID", "").strip() or get_setting("admin_tg_id", "")
-    sbp_req = os.environ.get("SBP_REQUISITES", "").strip() or get_setting("sbp_requisites", "")
 
-    providers = {
+    return {
         "cryptobot": {
             "id": "cryptobot",
             "name": "CryptoBot (СБП P2P / USDT / TON)",
@@ -50,15 +48,6 @@ def get_payment_providers_config():
             "configured": bool(tg_token),
         },
     }
-    if admin_tg and sbp_req:
-        providers["sbp_manual"] = {
-            "id": "sbp_manual",
-            "name": "Перевод на карту (СБП / Белкарт-Мир)",
-            "subtitle": "Прямой перевод с проверкой в Telegram-боте",
-            "configured": True,
-            "requisites": sbp_req,
-        }
-    return providers
 
 
 def _http_json(url, method="GET", payload=None, headers=None, timeout=15):
@@ -256,9 +245,6 @@ def start_payment(user_tg_id, user_nick, amount_rub, provider, purpose="topup", 
             pay_url = inv["pay_url"]
         else:
             return None, f"CryptoBot не подключён ({err})."
-
-    elif provider == "sbp_manual":
-        pass
     else:
         return None, "Выберите доступный способ оплаты (Telegram Stars или CryptoBot)."
 
@@ -271,9 +257,6 @@ def start_payment(user_tg_id, user_nick, amount_rub, provider, purpose="topup", 
         external_id=external_id,
         pay_url=pay_url,
     )
-
-    if actual_provider == "sbp_manual":
-        _notify_admin_sbp_payment(record, purpose_label)
 
     return record, None
 
