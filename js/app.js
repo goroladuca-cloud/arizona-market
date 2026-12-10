@@ -835,22 +835,6 @@ document.addEventListener('submit', (e) => {
     return;
   }
 
-  if (form.id === 'auth-form') {
-    e.preventDefault();
-    const nick = document.getElementById('auth-nick').value;
-    const tg = document.getElementById('auth-tg').value;
-    const serverId = document.getElementById('auth-server').value;
-    fetch('/api/auth/demo-confirm', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: authSession?.code || '', nick, tg, serverId }),
-    }).catch(() => {});
-    loginWithTelegram({ nick, tg, serverId });
-    closeModal();
-    showToast('Успешный вход через Telegram!', 'success');
-    return;
-  }
-
   if (form.id === 'post-listing-form') {
     e.preventDefault();
     const title = document.getElementById('post-title').value;
