@@ -1637,7 +1637,6 @@ export function renderAuthModal(authSession = null) {
   const code = authSession?.code || 'Загрузка...';
   const botUsername = authSession?.botUsername || 'arizona_market_auth_bot';
   const deepLink = authSession?.deepLink || `https://t.me/${botUsername}`;
-  const botConfigured = Boolean(authSession?.botConfigured);
   const statusText =
     authSession?.status === 'confirmed'
       ? 'Вход подтверждён!'
@@ -1646,10 +1645,6 @@ export function renderAuthModal(authSession = null) {
         : authSession?.status === 'expired'
           ? 'Срок действия кода истёк. Нажмите «Обновить код».'
           : 'Ожидание подтверждения в Telegram...';
-
-  const serverOpts = SERVERS.filter((s) => s.id !== 'all' && s.id !== 'vc')
-    .map((s) => `<option value="${s.id}" ${s.id === '07' ? 'selected' : ''}>${escapeHtml(s.name)}</option>`)
-    .join('');
 
   return `
     <div class="modal-card modal-sm">
@@ -1668,7 +1663,7 @@ export function renderAuthModal(authSession = null) {
         </div>
       </div>
 
-      <div style="display:flex;gap:8px;margin-bottom:14px">
+      <div style="display:flex;gap:8px">
         <a href="${escapeHtml(deepLink)}" target="_blank" rel="noopener" class="btn btn-primary" style="flex:1">
           ${icon('telegram', 15)}
           <span>Открыть @${escapeHtml(botUsername)}</span>
@@ -1680,37 +1675,6 @@ export function renderAuthModal(authSession = null) {
           ↻
         </button>
       </div>
-
-      ${
-        !botConfigured
-          ? `<div class="safety-note" style="margin-bottom:14px;border-color:rgba(245,176,65,0.35);background:rgba(245,176,65,0.08)">
-               <strong>Локальный режим:</strong> чтобы работал реальный Telegram-бот, добавьте токен от <code>@BotFather</code> в файл <code>.env</code> и запустите <code>python bot.py</code>. Либо войдите ниже в демо-режиме.
-             </div>`
-          : ''
-      }
-
-      <details ${!botConfigured ? 'open' : ''} style="border-top:1px solid var(--border-subtle);padding-top:12px">
-        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-secondary);margin-bottom:10px">
-          Быстрый демо-вход (без запуска бота)
-        </summary>
-        <form id="auth-form" style="display:flex;flex-direction:column;gap:10px">
-          <div class="filter-group">
-            <label class="filter-label">Игровой никнейм (RP формат)</label>
-            <input type="text" id="auth-nick" class="field-input" placeholder="Connor_Vercetti" value="Alex_Mercer" required />
-          </div>
-          <div class="filter-group">
-            <label class="filter-label">Ваш Telegram</label>
-            <input type="text" id="auth-tg" class="field-input" placeholder="@username" value="@alex_arizona" required />
-          </div>
-          <div class="filter-group">
-            <label class="filter-label">Основной сервер (01–33)</label>
-            <select id="auth-server" class="field-select">${serverOpts}</select>
-          </div>
-          <button type="submit" class="btn btn-secondary" style="width:100%;margin-top:2px">
-            <span>Подтвердить демо-вход</span>
-          </button>
-        </form>
-      </details>
     </div>
   `;
 }
