@@ -1,0 +1,180 @@
+"""Shared SQLite database layer for Arizona Market website & Telegram Auth Bot."""
+import os
+import secrets
+import sqlite3
+import time
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "arizona_market.db")
+SESSION_TTL_SECONDS = 600  # 10 minutes
+
+
+def get_conn():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with get_conn() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                tg_id INTEGER PRIMARY KEY,
+                tg_username TEXT NOT NULL DEFAULT '',
+                tg_first_name TEXT NOT NULL DEFAULT '',
+                rp_nick TEXT NOT NULL DEFAULT '',
+                server_id TEXT NOT NULL DEFAULT '07',
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                code TEXT PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'pending',
+                tg_id INTEGER,
+                tg_username TEXT,
+                rp_nick TEXT,
+                server_id TEXT,
+                created_at INTEGER NOT NULL,
+                confirmed_at INTEGER
+            )
+            """
+        )
+        conn.commit()
+
+
+def create_auth_session():
+    init_db()
+    now = int(time.time())
+    code = f"ARZ-{secrets.randbelow(900000) + 100000}"
+    with get_conn() as conn:
+        # Clean up expired pending sessions
+        conn.execute(
+            "DELETE FROM auth_sessions WHERE status = 'pending' AND created_at < ?",
+            (now - SESSION_TTL_SECONDS,),
+        )
+        conn.execute(
+            "INSERT INTO auth_sessions (code, status, created_at) VALUES (?, 'pending', ?)",
+            (code, now),
+        )
+        conn.commit()
+    return code, SESSION_TTL_SECONDS
+
+
+def get_auth_session(code):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM auth_sessions WHERE code = ?", (code.upper().strip(),)
+        ).fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        if data["status"] == "pending" and now - data["created_at"] > SESSION_TTL_SECONDS:
+            conn.execute(
+                "UPDATE auth_sessions SET status = 'expired' WHERE code = ?",
+                (data["code"],),
+            )
+            conn.commit()
+            data["status"] = "expired"
+        return data
+
+
+def get_user_by_tg_id(tg_id):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE tg_id = ?", (tg_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def upsert_user(tg_id, tg_username, tg_first_name, rp_nick, server_id="07"):
+    init_db()
+    now = int(time.time())
+    clean_tg = tg_username.lstrip("@") if tg_username else f"id{tg_id}"
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT tg_id FROM users WHERE tg_id = ?", (tg_id,)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE users
+                SET tg_username = ?, tg_first_name = ?, rp_nick = ?, server_id = ?
+                WHERE tg_id = ?
+                """,
+                (clean_tg, tg_first_name or "", rp_nick, server_id, tg_id),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO users (tg_id, tg_username, tg_first_name, rp_nick, server_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (tg_id, clean_tg, tg_first_name or "", rp_nick, server_id, now),
+            )
+        conn.commit()
+    return get_user_by_tg_id(tg_id)
+
+
+def confirm_auth_session(code, tg_id, tg_username, rp_nick, server_id="07"):
+    init_db()
+    now = int(time.time())
+    clean_code = code.upper().strip()
+    clean_tg = f"@{tg_username.lstrip('@')}" if tg_username else f"@id{tg_id}"
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM auth_sessions WHERE code = ?", (clean_code,)
+        ).fetchone()
+        if not row:
+            return False, "Код не найден или уже истёк."
+        if row["status"] == "confirmed":
+            return True, "Вход уже подтверждён."
+        if now - row["created_at"] > SESSION_TTL_SECONDS:
+            conn.execute(
+                "UPDATE auth_sessions SET status = 'expired' WHERE code = ?",
+                (clean_code,),
+            )
+            conn.commit()
+            return False, "Срок действия кода истёк. Запросите новый на сайте."
+
+        conn.execute(
+            """
+            UPDATE auth_sessions
+            SET status = 'confirmed', tg_id = ?, tg_username = ?, rp_nick = ?, server_id = ?, confirmed_at = ?
+            WHERE code = ?
+            """,
+            (tg_id, clean_tg, rp_nick, server_id, now, clean_code),
+        )
+        conn.commit()
+    return True, "Вход успешно подтверждён!"
+
+
+def cancel_auth_session(code):
+    init_db()
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE auth_sessions SET status = 'cancelled' WHERE code = ?",
+            (code.upper().strip(),),
+        )
+        conn.commit()
+
+
+def load_env_file():
+    """Minimal .env loader (no external dependencies)."""
+    env_path = os.path.join(BASE_DIR, ".env")
+    if not os.path.exists(env_path):
+        return
+    with open(env_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
