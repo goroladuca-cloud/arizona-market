@@ -19,6 +19,7 @@ import uuid
 from db import (
     create_payment_record,
     get_payment,
+    get_setting,
     mark_payment_paid,
 )
 
@@ -32,28 +33,28 @@ def rub_to_stars(amount_rub: int) -> int:
 def get_payment_providers_config():
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     crypto_token = os.environ.get("CRYPTO_PAY_TOKEN", "").strip()
-    admin_tg = os.environ.get("ADMIN_TG_ID", "").strip()
-    sbp_req = os.environ.get("SBP_REQUISITES", "").strip()
+    admin_tg = os.environ.get("ADMIN_TG_ID", "").strip() or get_setting("admin_tg_id", "")
+    sbp_req = os.environ.get("SBP_REQUISITES", "").strip() or get_setting("sbp_requisites", "")
 
     providers = {
-        "stars": {
-            "id": "stars",
-            "name": "Telegram Stars (Звёзды)",
-            "subtitle": "Оплата звёздами прямо в Telegram (~1.8 ₽ = 1 ⭐)",
-            "configured": bool(tg_token),
-        },
         "cryptobot": {
             "id": "cryptobot",
-            "name": "CryptoBot (USDT / TON / BTC)",
-            "subtitle": "Криптовалюта и P2P (вывод в Беларусь и СНГ)",
+            "name": "CryptoBot (СБП P2P / USDT / TON)",
+            "subtitle": "Оплата криптой или по СБП · вывод в Беларусь (BYN)",
             "configured": bool(crypto_token),
+        },
+        "stars": {
+            "id": "stars",
+            "name": "Telegram Stars (Звёзды ⭐)",
+            "subtitle": "Мгновенная оплата звёздами в Telegram (~1.8 ₽ = 1 ⭐)",
+            "configured": bool(tg_token),
         },
     }
     if admin_tg and sbp_req:
         providers["sbp_manual"] = {
             "id": "sbp_manual",
-            "name": "Перевод на карту (РБ / СБП)",
-            "subtitle": "Проверка оплаты через бота",
+            "name": "Перевод на карту (СБП / Белкарт-Мир)",
+            "subtitle": "Прямой перевод с проверкой в Telegram-боте",
             "configured": True,
             "requisites": sbp_req,
         }
@@ -279,8 +280,8 @@ def start_payment(user_tg_id, user_nick, amount_rub, provider, purpose="topup", 
 
 def _notify_admin_sbp_payment(record, purpose_label):
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    admin_tg = os.environ.get("ADMIN_TG_ID", "").strip()
-    if not token or not admin_tg or not admin_tg.isdigit():
+    admin_tg = os.environ.get("ADMIN_TG_ID", "").strip() or get_setting("admin_tg_id", "")
+    if not token or not admin_tg or not str(admin_tg).isdigit():
         return
     import bot as tg_bot
 
