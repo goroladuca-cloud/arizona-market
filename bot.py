@@ -587,6 +587,13 @@ def handle_message(bot: TelegramBot, msg: dict):
         )
         return
 
+    # /postnews — ручная публикация новости в канал @arizona_rp_market_news
+    if text == "/postnews":
+        import channel_news
+        ok, msg = channel_news.post_channel_news_now()
+        bot.send_message(chat_id, msg)
+        return
+
     # /site
     if text == "/site":
         bot.send_message(
