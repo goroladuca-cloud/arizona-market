@@ -1524,15 +1524,13 @@ export function renderPaymentModal(payCtx) {
   const ctx = payCtx || {
     purpose: 'topup',
     amountRub: 500,
-    provider: 'sandbox',
+    provider: 'cryptobot',
     providers: null,
     activePayment: null,
   };
   const providers = ctx.providers || {
-    cryptobot: { id: 'cryptobot', name: 'CryptoBot (USDT / TON / P2P)', subtitle: 'Мгновенная оплата через Telegram', configured: false },
-    yookassa: { id: 'yookassa', name: 'СБП и Карты РФ (ЮKassa)', subtitle: 'Мир, Visa, MasterCard, СБП QR', configured: false },
-    sbp_manual: { id: 'sbp_manual', name: 'Прямой перевод СБП', subtitle: 'Проверка оплаты через бота', configured: false, requisites: 'Укажите SBP_REQUISITES в .env / Render' },
-    sandbox: { id: 'sandbox', name: 'Тестовая оплата (Sandbox)', subtitle: 'Мгновенная проверка шлюза без списания', configured: true },
+    stars: { id: 'stars', name: 'Telegram Stars (Звёзды)', subtitle: 'Оплата звёздами прямо в Telegram (~1.8 ₽ = 1 ⭐)', configured: true },
+    cryptobot: { id: 'cryptobot', name: 'CryptoBot (USDT / TON / BTC)', subtitle: 'Криптовалюта и P2P (вывод в Беларусь и СНГ)', configured: true },
   };
 
   const title =
@@ -1566,7 +1564,7 @@ export function renderPaymentModal(payCtx) {
         ${
           !isPaid && p.pay_url
             ? `<a href="${escapeHtml(p.pay_url)}" target="_blank" rel="noopener" class="btn btn-primary" style="width:100%;margin-bottom:10px">
-                 Перейти к оплате
+                 ${p.provider === 'stars' ? 'Оплатить звёздами в Telegram' : 'Оплатить через CryptoBot'}
                </a>`
             : ''
         }
