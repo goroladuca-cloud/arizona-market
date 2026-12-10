@@ -71,7 +71,7 @@ async function openPaymentFlow(purpose = 'topup', amountRub = 500) {
   paymentCtx = {
     purpose,
     amountRub: Number(amountRub) || 500,
-    provider: 'sandbox',
+    provider: 'cryptobot',
     providers: null,
     activePayment: null,
   };
@@ -81,14 +81,13 @@ async function openPaymentFlow(purpose = 'topup', amountRub = 500) {
     if (res.ok) {
       const providers = await res.json();
       paymentCtx.providers = providers;
-      if (providers.yookassa?.configured) paymentCtx.provider = 'yookassa';
-      else if (providers.cryptobot?.configured) paymentCtx.provider = 'cryptobot';
+      if (providers.cryptobot?.configured) paymentCtx.provider = 'cryptobot';
+      else if (providers.stars?.configured) paymentCtx.provider = 'stars';
       else if (providers.sbp_manual?.configured) paymentCtx.provider = 'sbp_manual';
-      else paymentCtx.provider = 'sandbox';
       if (currentModal?.type === 'payment') renderModal();
     }
   } catch {
-    // Offline fallback uses sandbox
+    // Keep default providers
   }
 }
 
