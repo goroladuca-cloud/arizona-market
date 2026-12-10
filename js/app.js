@@ -83,7 +83,6 @@ async function openPaymentFlow(purpose = 'topup', amountRub = 500) {
       paymentCtx.providers = providers;
       if (providers.cryptobot?.configured) paymentCtx.provider = 'cryptobot';
       else if (providers.stars?.configured) paymentCtx.provider = 'stars';
-      else if (providers.sbp_manual?.configured) paymentCtx.provider = 'sbp_manual';
       if (currentModal?.type === 'payment') renderModal();
     }
   } catch {
