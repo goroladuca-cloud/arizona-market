@@ -66,10 +66,14 @@ export function renderTopbar() {
   return `
     <div class="topbar-inner">
       <div class="brand" data-action="nav" data-view="catalog">
-        <div class="brand-mark">AZ</div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L3 20h4.2l1.8-4h6l1.8 4H21L12 2zm0 6.2L14 13h-4l2-4.8z" fill="currentColor"/>
+          </svg>
+        </div>
         <div class="brand-text">
-          <span class="brand-name">ARIZONA MARKET</span>
-          <span class="brand-sub">Центральный рынок и АБ</span>
+          <span class="brand-name">ARIZONA <span class="brand-rp-tag">RP</span></span>
+          <span class="brand-sub">Market · ЦР / АБ / VC</span>
         </div>
       </div>
 
@@ -272,10 +276,12 @@ export function renderCatalogView() {
       : `${activeCat.name}${state.filters.serverId !== 'all' ? ` — ${activeServer.short}` : ''}`;
 
   return `
-    <section class="market-strip" aria-label="Сводка рынка">
+    <section class="market-strip" aria-label="Сводка Arizona Role Play">
       <div class="market-strip-left">
         <div class="market-stat">
-          <span>Курс Vice City:</span>
+          <strong style="color:var(--accent-primary)">Arizona Role Play</strong>
+          <span style="color:var(--text-muted)">·</span>
+          <span>Курс VC$:</span>
           <strong class="gold tabular">1 VC$ =</strong>
           <input
             type="number"
@@ -287,10 +293,6 @@ export function renderCatalogView() {
             title="Изменить курс VC$ к SA$"
           />
           <strong class="gold">SA$</strong>
-        </div>
-        <div class="market-stat">
-          <span>Лотов в базе:</span>
-          <strong class="tabular">${state.listings.length}</strong>
         </div>
       </div>
 
