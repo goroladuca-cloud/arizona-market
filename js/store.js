@@ -1,0 +1,618 @@
+// Reactive State Store & Utilities for Arizona Market
+import {
+  SERVERS,
+  CATEGORIES,
+  DEAL_TYPES,
+  INITIAL_LISTINGS,
+  INITIAL_SELLERS,
+  INITIAL_CHATS,
+  INITIAL_SAVED_SEARCHES,
+  VC_EXCHANGE_RATE,
+  VIP_PLANS,
+  ONE_TIME_BOOSTS,
+  AUTO_SEND_CHANNELS,
+} from './data.js';
+
+const STORAGE_KEY = 'arizona_market_v3_state';
+
+function loadSavedState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+const saved = loadSavedState();
+
+export const state = {
+  view: 'catalog', // catalog | analytics | vip | chats | favorites | searches | my-listings
+  currency: saved?.currency || 'SA$', // SA$ | VC$
+  vcRate: saved?.vcRate || VC_EXCHANGE_RATE,
+  user: saved?.user || null, // { id, nick, tg, serverId, verified, rating, deals }
+  walletBalance: saved?.walletBalance ?? 500, // Demo RUB balance for testing VIP & Auto-send
+  subscription: saved?.subscription || null, // { tier: 'vip'|'vip_pro'|'vip_plus', activeUntil: string }
+  autoSend: saved?.autoSend || {
+    enabled: false,
+    intervalMin: 60,
+    channels: ['tg_server', 'tg_vc'],
+    listingId: 'lot-101',
+    logs: [
+      {
+        id: 'log-1',
+        time: '19:45',
+        channel: 'Vice City Trade TG',
+        listingTitle: 'Магический воздушный шар #3 (+16 Дефф)',
+        status: 'Отправлено · 42 просмотра',
+      },
+    ],
+  },
+  sellers: saved?.sellers || structuredClone(INITIAL_SELLERS),
+  listings: saved?.listings || structuredClone(INITIAL_LISTINGS),
+  favorites: saved?.favorites || ['lot-101', 'lot-107'],
+  savedSearches: saved?.savedSearches || structuredClone(INITIAL_SAVED_SEARCHES),
+  chats: saved?.chats || structuredClone(INITIAL_CHATS),
+  activeChatId: saved?.chats?.[0]?.id || INITIAL_CHATS[0].id,
+  selectedAnalyticsId: 'an-1',
+  filters: {
+    serverId: 'all',
+    category: 'all',
+    dealType: 'all',
+    query: '',
+    minPrice: '',
+    maxPrice: '',
+    vcOnly: false,
+    verifiedOnly: false,
+    sort: 'newest',
+  },
+  // Reseller calculator state
+  calc: {
+    buyPriceVC: 15000000,
+    sellPriceVC: 16500000,
+    commissionPct: 2, // 2% ADD VIP or 4% standard
+    rate: VC_EXCHANGE_RATE,
+  },
+};
+
+const listeners = new Set();
+
+export function subscribe(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+export function persistState() {
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        currency: state.currency,
+        vcRate: state.vcRate,
+        user: state.user,
+        walletBalance: state.walletBalance,
+        subscription: state.subscription,
+        autoSend: state.autoSend,
+        sellers: state.sellers,
+        listings: state.listings,
+        favorites: state.favorites,
+        savedSearches: state.savedSearches,
+        chats: state.chats,
+      })
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function notify() {
+  persistState();
+  listeners.forEach((fn) => fn(state));
+}
+
+// --- Formatters & Lookups ---
+
+export function getServerById(id) {
+  return SERVERS.find((s) => s.id === id) || SERVERS[0];
+}
+
+export function getCategoryById(id) {
+  return CATEGORIES.find((c) => c.id === id) || CATEGORIES[0];
+}
+
+export function getDealTypeLabel(id) {
+  return DEAL_TYPES.find((d) => d.id === id)?.name || 'Продажа';
+}
+
+export function getSeller(sellerId) {
+  if (state.user && state.user.id === sellerId) {
+    return state.user;
+  }
+  return state.sellers[sellerId] || {
+    id: sellerId,
+    nick: 'Player_Arizona',
+    tg: '@arizona_player',
+    serverId: '01',
+    rating: 4.8,
+    deals: 12,
+    verified: false,
+    online: true,
+    joined: '2026',
+    bio: 'Игрок Arizona Role Play',
+    reviews: [],
+  };
+}
+
+export function saToVc(sa) {
+  return Math.round(sa / state.vcRate);
+}
+
+export function vcToSa(vc) {
+  return Math.round(vc * state.vcRate);
+}
+
+export function formatCompactNumber(num) {
+  if (num >= 1_000_000_000) {
+    const val = num / 1_000_000_000;
+    return `${val % 1 === 0 ? val.toFixed(0) : val.toFixed(2).replace(/\.?0+$/, '')} млрд`;
+  }
+  if (num >= 1_000_000) {
+    const val = num / 1_000_000;
+    return `${val % 1 === 0 ? val.toFixed(0) : val.toFixed(1).replace(/\.0$/, '')} млн`;
+  }
+  if (num >= 1_000) {
+    return `${Math.round(num / 1_000)} тыс`;
+  }
+  return String(num);
+}
+
+export function formatExactNumber(num) {
+  return new Intl.NumberFormat('ru-RU').format(Math.round(num));
+}
+
+export function formatPrice(priceSA, currencyOverride = null, compact = true) {
+  const cur = currencyOverride || state.currency;
+  const value = cur === 'VC$' ? saToVc(priceSA) : priceSA;
+  const formatted = compact ? formatCompactNumber(value) : formatExactNumber(value);
+  return `${formatted} ${cur}`;
+}
+
+export function getMarketDelta(listing) {
+  if (!listing.marketAvgSA || listing.marketAvgSA <= 0) return null;
+  const pct = Math.round(((listing.priceSA - listing.marketAvgSA) / listing.marketAvgSA) * 100);
+  if (pct <= -4) {
+    return { pct, label: `${Math.abs(pct)}% ниже рынка`, tone: 'good' };
+  }
+  if (pct >= 6) {
+    return { pct, label: `+${pct}% выше рынка`, tone: 'high' };
+  }
+  return { pct, label: 'Рыночная цена', tone: 'neutral' };
+}
+
+export function formatTimeAgo(ts) {
+  const diffMin = Math.max(1, Math.floor((Date.now() - ts) / 60000));
+  if (diffMin < 60) return `${diffMin} мин назад`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} ч назад`;
+  const diffDays = Math.floor(diffHr / 24);
+  return `${diffDays} дн назад`;
+}
+
+// --- Filtering & Sorting ---
+
+export function getFilteredListings(customFilters = null) {
+  const f = customFilters || state.filters;
+  const q = (f.query || '').trim().toLowerCase();
+
+  const filtered = state.listings.filter((item) => {
+    if (f.serverId && f.serverId !== 'all') {
+      if (f.serverId === 'vc') {
+        if (item.serverId !== 'vc' && !item.vcAvailable) return false;
+      } else if (item.serverId !== f.serverId) {
+        return false;
+      }
+    }
+    if (f.vcOnly && !item.vcAvailable && item.serverId !== 'vc') return false;
+    if (f.category && f.category !== 'all' && item.category !== f.category) return false;
+    if (f.dealType && f.dealType !== 'all' && item.dealType !== f.dealType) return false;
+
+    if (f.verifiedOnly) {
+      const seller = getSeller(item.sellerId);
+      if (!seller.verified) return false;
+    }
+
+    const displayVal = state.currency === 'VC$' ? saToVc(item.priceSA) : item.priceSA;
+    if (f.minPrice !== '' && !Number.isNaN(Number(f.minPrice))) {
+      if (displayVal < Number(f.minPrice) * 1_000_000) return false;
+    }
+    if (f.maxPrice !== '' && !Number.isNaN(Number(f.maxPrice))) {
+      if (displayVal > Number(f.maxPrice) * 1_000_000) return false;
+    }
+
+    if (q) {
+      const seller = getSeller(item.sellerId);
+      const haystack = [
+        item.title,
+        item.description,
+        ...(item.tags || []),
+        ...Object.values(item.specs || {}),
+        seller.nick,
+        getServerById(item.serverId).name,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+
+    return true;
+  });
+
+  // Sort
+  const tierWeight = (item) => {
+    if (item.vipTier === 'vip_plus') return 3;
+    if (item.vipTier === 'vip_pro') return 2;
+    if (item.vipTier === 'vip' || item.vip) return 1;
+    return 0;
+  };
+
+  const sort = f.sort || 'newest';
+  filtered.sort((a, b) => {
+    if (sort === 'newest') {
+      const wa = tierWeight(a);
+      const wb = tierWeight(b);
+      if (wa !== wb) return wb - wa;
+      return b.createdAt - a.createdAt;
+    }
+    if (sort === 'cheapest') return a.priceSA - b.priceSA;
+    if (sort === 'expensive') return b.priceSA - a.priceSA;
+    if (sort === 'popular') return b.views - a.views;
+    if (sort === 'best_deal') {
+      const da = a.marketAvgSA ? (a.priceSA - a.marketAvgSA) / a.marketAvgSA : 0;
+      const db = b.marketAvgSA ? (b.priceSA - b.marketAvgSA) / b.marketAvgSA : 0;
+      return da - db;
+    }
+    return 0;
+  });
+
+  return filtered;
+}
+
+// --- Actions ---
+
+export function toggleFavorite(listingId) {
+  const idx = state.favorites.indexOf(listingId);
+  if (idx >= 0) {
+    state.favorites.splice(idx, 1);
+    notify();
+    return false;
+  } else {
+    state.favorites.unshift(listingId);
+    notify();
+    return true;
+  }
+}
+
+export function saveCurrentSearch(name) {
+  const id = 'ss-' + Date.now();
+  const cleanFilters = {
+    category: state.filters.category,
+    serverId: state.filters.serverId,
+    dealType: state.filters.dealType,
+    query: state.filters.query,
+    vcOnly: state.filters.vcOnly,
+  };
+  state.savedSearches.unshift({
+    id,
+    name: name.trim() || 'Новый поиск',
+    filters: cleanFilters,
+    notifyTg: true,
+    createdAt: 'Только что',
+  });
+  notify();
+}
+
+export function deleteSavedSearch(id) {
+  state.savedSearches = state.savedSearches.filter((s) => s.id !== id);
+  notify();
+}
+
+export function applySavedSearch(id) {
+  const found = state.savedSearches.find((s) => s.id === id);
+  if (!found) return;
+  state.filters = {
+    ...state.filters,
+    serverId: found.filters.serverId || 'all',
+    category: found.filters.category || 'all',
+    dealType: found.filters.dealType || 'all',
+    query: found.filters.query || '',
+    vcOnly: Boolean(found.filters.vcOnly),
+  };
+  state.view = 'catalog';
+  notify();
+}
+
+export function loginWithTelegram({ nick, tg, serverId }) {
+  const cleanNick = nick.trim() || 'Arizona_Player';
+  const cleanTg = tg.trim().startsWith('@') ? tg.trim() : `@${tg.trim() || 'arizona_user'}`;
+  const userObj = {
+    id: 'user-me',
+    nick: cleanNick,
+    tg: cleanTg,
+    serverId: serverId || '07',
+    rating: 5.0,
+    deals: 14,
+    verified: true,
+    online: true,
+    joined: 'Декабрь 2026',
+    bio: 'Авторизован через Telegram-бота @arizonamarket_bot.',
+    reviews: [],
+  };
+  state.user = userObj;
+  state.sellers[userObj.id] = userObj;
+  notify();
+}
+
+export function logoutUser() {
+  state.user = null;
+  notify();
+}
+
+export function addListing(payload) {
+  if (!state.user) {
+    loginWithTelegram({ nick: 'Ghost_Arizona', tg: '@ghost_arz', serverId: payload.serverId || '07' });
+  }
+  const priceSA = payload.currency === 'VC$' ? vcToSa(payload.price) : payload.price;
+  const newLot = {
+    id: 'lot-' + Date.now(),
+    title: payload.title.trim(),
+    category: payload.category,
+    dealType: payload.dealType,
+    serverId: payload.serverId,
+    vcAvailable: Boolean(payload.vcAvailable || payload.serverId === 'vc'),
+    priceSA,
+    marketAvgSA: Math.round(priceSA * 1.05),
+    priceUnit: payload.dealType === 'rent' ? '/ час' : '',
+    currency: payload.currency,
+    sellerId: state.user.id,
+    createdAt: Date.now(),
+    views: 1,
+    vip: Boolean(payload.vip || state.subscription),
+    vipTier: state.subscription?.tier || (payload.vip ? 'vip' : null),
+    autoSendEnabled: Boolean(payload.autoSendEnabled),
+    urgent: Boolean(payload.urgent),
+    image: payload.images?.[0] || payload.image || '',
+    images: Array.isArray(payload.images) ? payload.images : payload.image ? [payload.image] : [],
+    artTheme: payload.artTheme || 'crimson',
+    specs: payload.specs || {},
+    tags: payload.tags || [],
+    description: payload.description.trim(),
+  };
+  state.listings.unshift(newLot);
+  notify();
+  return newLot;
+}
+
+export function bumpListing(listingId) {
+  const item = state.listings.find((l) => l.id === listingId);
+  if (!item) return;
+  item.createdAt = Date.now();
+  item.vip = true;
+  notify();
+}
+
+export function deleteListing(listingId) {
+  state.listings = state.listings.filter((l) => l.id !== listingId);
+  state.favorites = state.favorites.filter((id) => id !== listingId);
+  notify();
+}
+
+export function openOrCreateChat(listingId) {
+  const listing = state.listings.find((l) => l.id === listingId);
+  if (!listing) return null;
+
+  let chat = state.chats.find((c) => c.listingId === listingId);
+  if (!chat) {
+    chat = {
+      id: 'chat-' + Date.now(),
+      sellerId: listing.sellerId,
+      listingId: listing.id,
+      unread: 0,
+      messages: [
+        {
+          id: 'sys-' + Date.now(),
+          sender: 'system',
+          text: `Открыт чат по объявлению «${listing.title}». Для безопасности проводите сделку через лавку ЦР, систему /trade или проверенного гаранта.`,
+          time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ],
+    };
+    state.chats.unshift(chat);
+  }
+  chat.unread = 0;
+  state.activeChatId = chat.id;
+  state.view = 'chats';
+  notify();
+  return chat;
+}
+
+export function sendChatMessage(chatId, text) {
+  const chat = state.chats.find((c) => c.id === chatId);
+  if (!chat || !text.trim()) return;
+  const now = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  chat.messages.push({
+    id: 'm-' + Date.now(),
+    sender: 'me',
+    text: text.trim(),
+    time: now,
+  });
+  notify();
+
+  // Simulated realistic Arizona RP seller reply
+  const listing = state.listings.find((l) => l.id === chat.listingId);
+  if (listing && listing.sellerId !== state.user?.id) {
+    setTimeout(() => {
+      const lower = text.toLowerCase();
+      let reply = 'Ку, да актуально. Где удобно забрать — на ЦР или на VC?';
+      if (lower.includes('торг') || lower.includes('предлаг')) {
+        reply = 'Небольшой торг есть, сколько даешь?';
+      } else if (lower.includes('финк') || lower.includes('скрин')) {
+        reply = 'Ща скину скрин финки за неделю.';
+      } else if (lower.includes('вайс') || lower.includes('vc')) {
+        reply = 'Ок, лечу на VC, встретимся у ЦР.';
+      }
+      chat.messages.push({
+        id: 'm-reply-' + Date.now(),
+        sender: 'them',
+        text: reply,
+        time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+      });
+      if (state.view !== 'chats' || state.activeChatId !== chat.id) {
+        chat.unread = (chat.unread || 0) + 1;
+      }
+      notify();
+    }, 900);
+  }
+}
+
+export function addSellerReview(sellerId, rating, text) {
+  const seller = state.sellers[sellerId];
+  if (!seller || !text.trim()) return;
+  const author = state.user ? state.user.nick : 'Guest_Arizona';
+  seller.reviews = seller.reviews || [];
+  seller.reviews.unshift({
+    id: 'rev-' + Date.now(),
+    author,
+    rating: Number(rating) || 5,
+    date: 'Только что',
+    text: text.trim(),
+  });
+  const total = seller.reviews.reduce((sum, r) => sum + r.rating, 0);
+  seller.rating = Number((total / seller.reviews.length).toFixed(2));
+  seller.deals += 1;
+  notify();
+}
+
+export function getUnreadCount() {
+  return state.chats.reduce((acc, c) => acc + (c.unread || 0), 0);
+}
+
+// --- Monetization, VIP Tiers & Auto-Sender ---
+
+export function getVipPlan(tierId) {
+  return VIP_PLANS.find((p) => p.id === tierId) || null;
+}
+
+export function getTierBadgeLabel(tierId) {
+  if (tierId === 'vip_plus') return 'VIP PLUS';
+  if (tierId === 'vip_pro') return 'VIP PRO';
+  if (tierId === 'vip') return 'VIP';
+  return '';
+}
+
+export function topUpWallet(amountRub) {
+  const add = Number(amountRub) || 0;
+  if (add <= 0) return;
+  state.walletBalance += add;
+  notify();
+}
+
+export function purchaseVipPlan(tierId) {
+  const plan = getVipPlan(tierId);
+  if (!plan) return { ok: false, error: 'Тариф не найден' };
+  if (state.walletBalance < plan.priceRub) {
+    return { ok: false, error: `Недостаточно средств. Нужно ${plan.priceRub} ₽ (на балансе ${state.walletBalance} ₽)` };
+  }
+  state.walletBalance -= plan.priceRub;
+  const until = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString('ru-RU');
+  state.subscription = {
+    tier: plan.id,
+    name: plan.name,
+    activeUntil: until,
+  };
+  // Automatically upgrade user's active listings to this tier
+  if (state.user) {
+    state.listings.forEach((l) => {
+      if (l.sellerId === state.user.id) {
+        l.vip = true;
+        l.vipTier = plan.id;
+      }
+    });
+  }
+  // Adjust autoSend interval to allowed minimum
+  if (state.autoSend.intervalMin < plan.autoSendMinInterval) {
+    state.autoSend.intervalMin = plan.autoSendMinInterval;
+  }
+  notify();
+  return { ok: true, plan };
+}
+
+export function applyBoostToListing(listingId, boostId) {
+  const boost = ONE_TIME_BOOSTS.find((b) => b.id === boostId);
+  const lot = state.listings.find((l) => l.id === listingId);
+  if (!boost || !lot) return { ok: false, error: 'Лот или услуга не найдены' };
+
+  const discount = state.subscription ? 0.75 : 1;
+  const finalPrice = Math.round(boost.priceRub * discount);
+  if (state.walletBalance < finalPrice) {
+    return { ok: false, error: `Недостаточно средств (нужно ${finalPrice} ₽)` };
+  }
+
+  state.walletBalance -= finalPrice;
+  if (boostId === 'boost_autosend') {
+    lot.autoSendEnabled = true;
+  } else if (boostId === 'boost_pin') {
+    lot.vip = true;
+    lot.vipTier = lot.vipTier === 'vip_plus' ? 'vip_plus' : 'vip_pro';
+    lot.createdAt = Date.now();
+  } else if (boostId === 'boost_urgent') {
+    lot.urgent = true;
+    lot.vip = true;
+    lot.vipTier = lot.vipTier || 'vip';
+  }
+  notify();
+  return { ok: true, finalPrice, boost };
+}
+
+export function buildVrAdText(listing) {
+  const srv = getServerById(listing.serverId);
+  const seller = getSeller(listing.sellerId);
+  const prefix =
+    listing.dealType === 'buy'
+      ? '[Куплю]'
+      : listing.dealType === 'rent'
+        ? '[Сдам]'
+        : listing.dealType === 'trade'
+          ? '[Обменяю]'
+          : '[Продам]';
+  const saStr = formatPrice(listing.priceSA, 'SA$', true);
+  const vcStr = formatPrice(listing.priceSA, 'VC$', true);
+  const vcPart = listing.vcAvailable ? ` / ${vcStr}` : '';
+  return `/vr ${prefix} ${listing.title} | Цена: ${saStr}${vcPart} | ${srv.short} | ТГ: ${seller.tg}`;
+}
+
+export function triggerAutoSendNow(listingId) {
+  const lot = state.listings.find((l) => l.id === listingId) || state.listings[0];
+  if (!lot) return { ok: false, error: 'Выберите лот для отправки' };
+
+  const selectedChannels = state.autoSend.channels.length
+    ? state.autoSend.channels
+    : ['tg_server'];
+
+  const timeStr = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  selectedChannels.forEach((chId) => {
+    const ch = AUTO_SEND_CHANNELS.find((c) => c.id === chId);
+    state.autoSend.logs.unshift({
+      id: 'log-' + Date.now() + '-' + chId,
+      time: timeStr,
+      channel: ch ? ch.name : chId,
+      listingTitle: lot.title,
+      status: 'Отправлено мгновенно',
+    });
+  });
+  state.autoSend.logs = state.autoSend.logs.slice(0, 15);
+  lot.autoSendEnabled = true;
+  lot.views += selectedChannels.length * 7;
+  notify();
+  return { ok: true, count: selectedChannels.length, vrText: buildVrAdText(lot) };
+}
