@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: arizona-market
+    runtime: python
+    plan: free
+    buildCommand: ""
+    startCommand: python -u server.py
+    healthCheckPath: /health
+    envVars:
+      - key: RUN_BOT_INLINE
+        value: "1"
+      - key: TELEGRAM_BOT_USERNAME
+        value: arizona_market_auth_bot
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
