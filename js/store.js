@@ -34,7 +34,7 @@ export const state = {
   currency: saved?.currency || 'SA$', // SA$ | VC$
   vcRate: saved?.vcRate || VC_EXCHANGE_RATE,
   user: saved?.user || null, // { id, nick, tg, serverId, verified, rating, deals, bio }
-  walletBalance: saved?.walletBalance ?? 500, // Demo RUB balance for logged-in account
+  walletBalance: saved?.walletBalance ?? 0, // Real RUB balance synced with server wallet
   walletHistory: saved?.walletHistory || [],
   subscription: saved?.subscription || null, // { tier: 'vip'|'vip_pro'|'vip_plus', activeUntil: string }
   autoSend: saved?.autoSend || {
