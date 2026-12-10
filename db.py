@@ -43,6 +43,34 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS wallets (
+                tg_id TEXT PRIMARY KEY,
+                balance_rub INTEGER NOT NULL DEFAULT 0,
+                vip_tier TEXT DEFAULT '',
+                vip_until TEXT DEFAULT '',
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payments (
+                id TEXT PRIMARY KEY,
+                user_tg_id TEXT NOT NULL,
+                user_nick TEXT NOT NULL DEFAULT '',
+                amount_rub INTEGER NOT NULL,
+                provider TEXT NOT NULL,
+                external_id TEXT DEFAULT '',
+                pay_url TEXT DEFAULT '',
+                purpose TEXT NOT NULL DEFAULT 'topup',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL,
+                paid_at INTEGER
+            )
+            """
+        )
         conn.commit()
 
 
@@ -161,6 +189,116 @@ def cancel_auth_session(code):
             (code.upper().strip(),),
         )
         conn.commit()
+
+
+# ==================== WALLETS & PAYMENTS ====================
+
+def get_or_create_wallet(tg_id):
+    init_db()
+    key = str(tg_id)
+    now = int(time.time())
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM wallets WHERE tg_id = ?", (key,)).fetchone()
+        if not row:
+            conn.execute(
+                "INSERT INTO wallets (tg_id, balance_rub, vip_tier, vip_until, updated_at) VALUES (?, 0, '', '', ?)",
+                (key, now),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM wallets WHERE tg_id = ?", (key,)).fetchone()
+        return dict(row)
+
+
+def create_payment_record(user_tg_id, user_nick, amount_rub, provider, purpose="topup", external_id="", pay_url=""):
+    init_db()
+    now = int(time.time())
+    pay_id = f"PAY-{secrets.randbelow(900000) + 100000}"
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO payments (id, user_tg_id, user_nick, amount_rub, provider, external_id, pay_url, purpose, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+            """,
+            (pay_id, str(user_tg_id), user_nick or "", int(amount_rub), provider, external_id, pay_url, purpose, now),
+        )
+        conn.commit()
+    return get_payment(pay_id)
+
+
+def get_payment(pay_id):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM payments WHERE id = ?", (pay_id.upper().strip(),)).fetchone()
+        return dict(row) if row else None
+
+
+def get_payment_by_external(provider, external_id):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM payments WHERE provider = ? AND external_id = ?",
+            (provider, str(external_id)),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_user_payments(user_tg_id, limit=15):
+    init_db()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM payments WHERE user_tg_id = ? ORDER BY created_at DESC LIMIT ?",
+            (str(user_tg_id), limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def mark_payment_paid(pay_id):
+    """Idempotently marks a payment paid and credits wallet / activates VIP."""
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM payments WHERE id = ?", (pay_id.upper().strip(),)).fetchone()
+        if not row:
+            return False, None, None
+        pay = dict(row)
+        if pay["status"] == "paid":
+            wallet = get_or_create_wallet(pay["user_tg_id"])
+            return True, pay, wallet
+
+        conn.execute(
+            "UPDATE payments SET status = 'paid', paid_at = ? WHERE id = ?",
+            (now, pay["id"]),
+        )
+        # Ensure wallet exists
+        w_row = conn.execute("SELECT * FROM wallets WHERE tg_id = ?", (pay["user_tg_id"],)).fetchone()
+        if not w_row:
+            conn.execute(
+                "INSERT INTO wallets (tg_id, balance_rub, vip_tier, vip_until, updated_at) VALUES (?, 0, '', '', ?)",
+                (pay["user_tg_id"], now),
+            )
+
+        if pay["purpose"] in ("vip", "vip_pro", "vip_plus"):
+            until_ts = now + 30 * 24 * 60 * 60
+            until_str = time.strftime("%d.%m.%Y", time.localtime(until_ts))
+            conn.execute(
+                "UPDATE wallets SET vip_tier = ?, vip_until = ?, updated_at = ? WHERE tg_id = ?",
+                (pay["purpose"], until_str, now, pay["user_tg_id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE wallets SET balance_rub = balance_rub + ?, updated_at = ? WHERE tg_id = ?",
+                (int(pay["amount_rub"]), now, pay["user_tg_id"]),
+            )
+        conn.commit()
+    return True, get_payment(pay["id"]), get_or_create_wallet(pay["user_tg_id"])
+
+
+def mark_payment_cancelled(pay_id):
+    init_db()
+    with get_conn() as conn:
+        conn.execute("UPDATE payments SET status = 'cancelled' WHERE id = ? AND status = 'pending'", (pay_id.upper().strip(),))
+        conn.commit()
+    return get_payment(pay_id)
 
 
 def load_env_file():
