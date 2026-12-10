@@ -915,8 +915,7 @@ export function renderMyListingsView() {
                 </div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn btn-secondary btn-sm" data-action="topup-wallet" data-amount="300">+300 ₽</button>
-                <button class="btn btn-gold btn-sm" data-action="topup-wallet" data-amount="1000">+1 000 ₽</button>
+                <button class="btn btn-primary btn-sm" data-action="open-payment-modal" data-purpose="topup" data-amount="500">Пополнить баланс</button>
               </div>
             </div>
 
@@ -1046,8 +1045,7 @@ export function renderVipView() {
           </div>
 
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-secondary btn-sm" data-action="topup-wallet" data-amount="300">+300 ₽</button>
-            <button class="btn btn-gold btn-sm" data-action="topup-wallet" data-amount="1000">+1 000 ₽</button>
+            <button class="btn btn-primary btn-sm" data-action="open-payment-modal" data-purpose="topup" data-amount="500">Пополнить баланс</button>
           </div>
           `
           : `
@@ -1517,6 +1515,141 @@ export function renderPostModal() {
           <button type="button" class="btn btn-ghost" data-action="close-modal">Отмена</button>
           <button type="submit" class="btn btn-primary">Опубликовать объявление</button>
         </div>
+      </form>
+    </div>
+  `;
+}
+
+export function renderPaymentModal(payCtx) {
+  const ctx = payCtx || {
+    purpose: 'topup',
+    amountRub: 500,
+    provider: 'sandbox',
+    providers: null,
+    activePayment: null,
+  };
+  const providers = ctx.providers || {
+    cryptobot: { id: 'cryptobot', name: 'CryptoBot (USDT / TON / P2P)', subtitle: 'Мгновенная оплата через Telegram', configured: false },
+    yookassa: { id: 'yookassa', name: 'СБП и Карты РФ (ЮKassa)', subtitle: 'Мир, Visa, MasterCard, СБП QR', configured: false },
+    sbp_manual: { id: 'sbp_manual', name: 'Прямой перевод СБП', subtitle: 'Проверка оплаты через бота', configured: false, requisites: 'Укажите SBP_REQUISITES в .env / Render' },
+    sandbox: { id: 'sandbox', name: 'Тестовая оплата (Sandbox)', subtitle: 'Мгновенная проверка шлюза без списания', configured: true },
+  };
+
+  const title =
+    ctx.purpose === 'topup'
+      ? 'Пополнение AM-Баланса'
+      : `Оплата тарифа ${getTierBadgeLabel(ctx.purpose)}`;
+
+  // Step 2: Active Invoice View
+  if (ctx.activePayment) {
+    const p = ctx.activePayment;
+    const isPaid = p.status === 'paid';
+    return `
+      <div class="modal-card modal-sm">
+        <button class="modal-close" data-action="close-modal" aria-label="Закрыть">${icon('close', 18)}</button>
+        <h2 style="font-family:var(--font-display);font-size:17px;padding-right:40px">${escapeHtml(title)}</h2>
+
+        <div class="tg-code-box" style="margin-top:14px">
+          <div style="font-size:12px;color:var(--text-secondary)">Заказ ${escapeHtml(p.id)}</div>
+          <div class="tg-code-val tabular" style="color:${isPaid ? '#4ADE80' : 'var(--accent-gold)'}">${formatExactNumber(p.amount_rub)} ₽</div>
+          <div style="font-size:12.5px;color:${isPaid ? '#4ADE80' : 'var(--text-secondary)'};margin-top:6px">
+            ${
+              isPaid
+                ? 'Оплата подтверждена и зачислена!'
+                : p.status === 'cancelled'
+                  ? 'Оплата отменена.'
+                  : 'Ожидание подтверждения оплаты...'
+            }
+          </div>
+        </div>
+
+        ${
+          !isPaid && p.pay_url
+            ? `<a href="${escapeHtml(p.pay_url)}" target="_blank" rel="noopener" class="btn btn-primary" style="width:100%;margin-bottom:10px">
+                 Перейти к оплате
+               </a>`
+            : ''
+        }
+
+        ${
+          !isPaid && p.provider === 'sbp_manual'
+            ? `<div class="spec-box" style="margin-bottom:12px">
+                 <div class="spec-key">Реквизиты СБП</div>
+                 <div class="spec-val">${escapeHtml(providers.sbp_manual?.requisites || '')}</div>
+                 <div style="font-size:12px;color:var(--text-secondary);margin-top:6px">
+                   Укажите в комментарии <code>${escapeHtml(p.id)}</code>. Администратор подтвердит оплату в боте.
+                 </div>
+               </div>`
+            : ''
+        }
+
+        ${
+          !isPaid && p.provider === 'sandbox'
+            ? `<button type="button" class="btn btn-primary" style="width:100%;margin-bottom:10px" data-action="confirm-sandbox-pay" data-id="${escapeHtml(p.id)}">
+                 Подтвердить тестовую оплату (${formatExactNumber(p.amount_rub)} ₽)
+               </button>`
+            : ''
+        }
+
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn btn-secondary" style="flex:1" data-action="check-payment-now" data-id="${escapeHtml(p.id)}">Проверить статус</button>
+          <button type="button" class="btn btn-ghost" data-action="close-modal">Закрыть</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // Step 1: Select Amount & Gateway
+  const presets = [199, 449, 899, 1500];
+  return `
+    <div class="modal-card modal-sm">
+      <button class="modal-close" data-action="close-modal" aria-label="Закрыть">${icon('close', 18)}</button>
+      <h2 style="font-family:var(--font-display);font-size:17px;padding-right:40px">${escapeHtml(title)}</h2>
+
+      <form id="payment-create-form" style="display:flex;flex-direction:column;gap:14px;margin-top:14px">
+        ${
+          ctx.purpose === 'topup'
+            ? `
+            <div class="filter-group">
+              <label class="filter-label">Сумма пополнения (₽)</label>
+              <div class="pay-presets">
+                ${presets
+                  .map(
+                    (v) => `<button type="button" class="pay-preset-btn tabular ${Number(ctx.amountRub) === v ? 'active' : ''}" data-action="set-pay-amount" data-amount="${v}">${v} ₽</button>`
+                  )
+                  .join('')}
+              </div>
+              <input type="number" id="pay-amount-input" class="field-input tabular" min="50" max="100000" value="${Number(ctx.amountRub)}" required />
+            </div>`
+            : `<div class="spec-box">
+                 <div class="spec-key">К оплате</div>
+                 <div class="spec-val tabular" style="font-size:18px;color:var(--accent-gold)">${formatExactNumber(ctx.amountRub)} ₽</div>
+               </div>`
+        }
+
+        <div class="filter-group">
+          <label class="filter-label">Способ оплаты</label>
+          <div class="pay-methods-list">
+            ${Object.values(providers)
+              .map(
+                (m) => `
+                <div class="pay-method-card ${ctx.provider === m.id ? 'selected' : ''}" data-action="select-pay-provider" data-provider="${m.id}">
+                  <div>
+                    <div style="font-size:13.5px;font-weight:700">${escapeHtml(m.name)}</div>
+                    <div style="font-size:11.5px;color:var(--text-secondary)">${escapeHtml(m.subtitle)}</div>
+                  </div>
+                  <span class="delta-pill ${m.configured ? 'delta-good' : 'delta-neutral'}">
+                    ${m.configured ? 'Активен' : 'Нужен ключ'}
+                  </span>
+                </div>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn-primary" style="width:100%">
+          Перейти к оплате — ${formatExactNumber(ctx.amountRub)} ₽
+        </button>
       </form>
     </div>
   `;
