@@ -1,0 +1,169 @@
+"""Arizona Market — Local Web Server + Telegram Auth API."""
+import base64
+import http.server
+import json
+import os
+import secrets
+import socketserver
+import sys
+import threading
+import urllib.parse
+
+from db import (
+    confirm_auth_session,
+    create_auth_session,
+    get_auth_session,
+    init_db,
+    load_env_file,
+    upsert_user,
+)
+
+load_env_file()
+init_db()
+
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", "8095"))
+HOST = "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
+DIRECTORY = os.path.dirname(os.path.abspath(__file__))
+UPLOADS_DIR = os.path.join(DIRECTORY, "uploads")
+os.makedirs(UPLOADS_DIR, exist_ok=True)
+
+
+def get_bot_config():
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    username = os.environ.get("TELEGRAM_BOT_USERNAME", "arizonamarket_bot").strip().lstrip("@")
+    return {
+        "configured": bool(token),
+        "botUsername": username or "arizonamarket_bot",
+    }
+
+
+class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=DIRECTORY, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def send_json(self, status_code: int, payload: dict):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json_body(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8", errors="ignore")
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path == "/health":
+            self.send_json(200, {"status": "ok"})
+            return
+
+        if parsed.path == "/api/bot-info":
+            self.send_json(200, get_bot_config())
+            return
+
+        if parsed.path == "/api/auth/status":
+            qs = urllib.parse.parse_qs(parsed.query)
+            code = (qs.get("code") or [""])[0]
+            if not code:
+                self.send_json(400, {"error": "Missing code"})
+                return
+            session = get_auth_session(code)
+            if not session:
+                self.send_json(404, {"status": "not_found"})
+                return
+            self.send_json(200, session)
+            return
+
+        super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path == "/api/upload":
+            data = self.read_json_body()
+            data_url = data.get("dataUrl") or ""
+            if not data_url.startswith("data:image/"):
+                self.send_json(400, {"error": "Нужен файл изображения (PNG, JPG, WebP)"})
+                return
+            try:
+                header, b64 = data_url.split(",", 1)
+                mime = header.split(";")[0].replace("data:image/", "").lower()
+                ext = {"jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp", "gif": "gif"}.get(mime, "jpg")
+                raw_bytes = base64.b64decode(b64)
+                if len(raw_bytes) > 6 * 1024 * 1024:
+                    self.send_json(413, {"error": "Файл слишком большой (макс. 6 МБ)"})
+                    return
+                fname = f"lot_{secrets.token_hex(8)}.{ext}"
+                fpath = os.path.join(UPLOADS_DIR, fname)
+                with open(fpath, "wb") as f:
+                    f.write(raw_bytes)
+                self.send_json(200, {"ok": True, "url": f"/uploads/{fname}"})
+            except Exception as e:
+                self.send_json(400, {"error": f"Ошибка загрузки: {e}"})
+            return
+
+        if parsed.path == "/api/auth/start":
+            code, ttl = create_auth_session()
+            cfg = get_bot_config()
+            deep_link = f"https://t.me/{cfg['botUsername']}?start=login_{code}"
+            self.send_json(
+                200,
+                {
+                    "code": code,
+                    "expiresIn": ttl,
+                    "deepLink": deep_link,
+                    "botUsername": cfg["botUsername"],
+                    "botConfigured": cfg["configured"],
+                },
+            )
+            return
+
+        if parsed.path == "/api/auth/demo-confirm":
+            data = self.read_json_body()
+            code = (data.get("code") or "").strip()
+            nick = (data.get("nick") or "Alex_Mercer").strip()
+            tg = (data.get("tg") or "@alex_arizona").strip()
+            server_id = (data.get("serverId") or "07").strip()
+            if not code:
+                code, _ = create_auth_session()
+            demo_tg_id = 900000001
+            upsert_user(demo_tg_id, tg, nick, nick, server_id)
+            ok, msg = confirm_auth_session(code, demo_tg_id, tg, nick, server_id)
+            session = get_auth_session(code)
+            self.send_json(200 if ok else 400, {"ok": ok, "message": msg, "session": session})
+            return
+
+        self.send_json(404, {"error": "Not found"})
+
+
+class ReusableHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+if __name__ == "__main__":
+    if os.environ.get("RUN_BOT_INLINE") == "1" and os.environ.get("TELEGRAM_BOT_TOKEN"):
+        import bot as tg_bot
+        threading.Thread(target=tg_bot.main, daemon=True).start()
+
+    with ReusableHTTPServer((HOST, PORT), ArizonaHandler) as httpd:
+        cfg = get_bot_config()
+        print(f"Arizona Market running at http://{HOST}:{PORT}")
+        print(f"Telegram Bot: @{cfg['botUsername']} ({'configured' if cfg['configured'] else 'demo mode — set TELEGRAM_BOT_TOKEN in .env'})")
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\nShutting down Arizona Market server.")
