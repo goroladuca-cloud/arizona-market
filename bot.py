@@ -1,0 +1,385 @@
+"""
+Arizona Market — Telegram Registration & Login Bot (Zero external dependencies)
+
+Запуск:
+1. Создайте бота в @BotFather и скопируйте токен.
+2. Скопируйте .env.example в .env и впишите TELEGRAM_BOT_TOKEN и TELEGRAM_BOT_USERNAME.
+3. Запустите: python bot.py
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from db import (
+    cancel_auth_session,
+    confirm_auth_session,
+    get_auth_session,
+    get_user_by_tg_id,
+    init_db,
+    load_env_file,
+    upsert_user,
+)
+
+SERVERS_MAP = {
+    "01": "[01] Phoenix", "02": "[02] Tucson", "03": "[03] Scottdale",
+    "04": "[04] Chandler", "05": "[05] Brainburg", "06": "[06] Saint Rose",
+    "07": "[07] Mesa", "08": "[08] Red-Rock", "09": "[09] Yuma",
+    "10": "[10] Surprise", "11": "[11] Prescott", "12": "[12] Glendale",
+    "13": "[13] Kingman", "14": "[14] Winslow", "15": "[15] Payson",
+    "16": "[16] Gilbert", "17": "[17] Show Low", "18": "[18] Casa-Grande",
+    "19": "[19] Page", "20": "[20] Sun-City", "21": "[21] Queen-Creek",
+    "22": "[22] Sedona", "23": "[23] Holiday", "24": "[24] Wednesday",
+    "25": "[25] Yava", "26": "[26] Faraway", "27": "[27] Bumble Bee",
+    "28": "[28] Christmas", "29": "[29] Mirage", "30": "[30] Love",
+    "31": "[31] Drake", "32": "[32] Space", "33": "[33] Home",
+    "vc": "Vice City",
+}
+
+# In-memory onboarding state: { tg_id: { "step": "nick"|"server", "pending_code": "ARZ-...", "nick": "..." } }
+USER_FLOW = {}
+
+
+class TelegramBot:
+    def __init__(self, token: str):
+        self.token = token
+        self.api_base = f"https://api.telegram.org/bot{token}"
+
+    def call(self, method: str, payload: dict | None = None, timeout: int = 35):
+        url = f"{self.api_base}/{method}"
+        data = json.dumps(payload or {}).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=data, headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="ignore")
+            print(f"[TG API Error] {method}: {e.code} {body}")
+            return None
+        except Exception as e:
+            print(f"[TG Network Error] {method}: {e}")
+            return None
+
+    def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None):
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        return self.call("sendMessage", payload, timeout=15)
+
+    def answer_callback(self, callback_id: str, text: str = ""):
+        return self.call(
+            "answerCallbackQuery",
+            {"callback_query_id": callback_id, "text": text},
+            timeout=10,
+        )
+
+
+def server_keyboard():
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "[01] Phoenix", "callback_data": "srv:01"},
+                {"text": "[02] Tucson", "callback_data": "srv:02"},
+                {"text": "[07] Mesa", "callback_data": "srv:07"},
+            ],
+            [
+                {"text": "[08] Red-Rock", "callback_data": "srv:08"},
+                {"text": "[24] Wednesday", "callback_data": "srv:24"},
+                {"text": "[30] Love", "callback_data": "srv:30"},
+            ],
+            [
+                {"text": "[31] Drake", "callback_data": "srv:31"},
+                {"text": "[32] Space", "callback_data": "srv:32"},
+                {"text": "[33] Home", "callback_data": "srv:33"},
+            ],
+        ]
+    }
+
+
+def confirm_login_keyboard(code: str):
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Подтвердить вход", "callback_data": f"confirm:{code}"},
+                {"text": "❌ Отмена", "callback_data": f"cancel:{code}"},
+            ]
+        ]
+    }
+
+
+def start_registration(bot: TelegramBot, chat_id: int, tg_id: int, pending_code: str | None = None):
+    USER_FLOW[tg_id] = {"step": "nick", "pending_code": pending_code}
+    bot.send_message(
+        chat_id,
+        "👋 Добро пожаловать в <b>Arizona Market</b>!\n\n"
+        "Чтобы зарегистрироваться и входить на сайт в 1 клик, введите ваш игровой <b>RP-никнейм</b> "
+        "(например: <code>Connor_Vercetti</code>):",
+    )
+
+
+def prompt_code_confirmation(bot: TelegramBot, chat_id: int, user: dict, code: str):
+    session = get_auth_session(code)
+    if not session:
+        bot.send_message(
+            chat_id,
+            f"⚠️ Код <code>{code}</code> не найден. Обновите окно входа на сайте и попробуйте снова.",
+        )
+        return
+    if session["status"] == "expired":
+        bot.send_message(
+            chat_id,
+            f"⏳ Срок действия кода <code>{code}</code> истёк. Запросите новый код на сайте.",
+        )
+        return
+    if session["status"] == "confirmed":
+        bot.send_message(chat_id, f"✅ Код <code>{code}</code> уже подтверждён!")
+        return
+
+    srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
+    bot.send_message(
+        chat_id,
+        f"🔐 <b>Запрос на вход в Arizona Market</b>\n\n"
+        f"Код: <code>{code}</code>\n"
+        f"Никнейм: <b>{user['rp_nick']}</b>\n"
+        f"Сервер: <b>{srv_name}</b>\n\n"
+        f"Подтвердите вход, чтобы авторизоваться на сайте:",
+        reply_markup=confirm_login_keyboard(code),
+    )
+
+
+def handle_message(bot: TelegramBot, msg: dict):
+    chat_id = msg["chat"]["id"]
+    from_user = msg.get("from", {})
+    tg_id = from_user.get("id")
+    username = from_user.get("username") or ""
+    first_name = from_user.get("first_name") or ""
+    text = (msg.get("text") or "").strip()
+    if not tg_id or not text:
+        return
+
+    user = get_user_by_tg_id(tg_id)
+
+    # /start or /start login_ARZ-123456
+    if text.startswith("/start"):
+        parts = text.split(maxsplit=1)
+        code = None
+        if len(parts) > 1:
+            arg = parts[1].strip()
+            if arg.startswith("login_"):
+                code = arg.replace("login_", "", 1).upper()
+            elif re.match(r"^ARZ-\d{6}$", arg.upper()):
+                code = arg.upper()
+
+        if not user:
+            start_registration(bot, chat_id, tg_id, pending_code=code)
+            return
+
+        if code:
+            prompt_code_confirmation(bot, chat_id, user, code)
+        else:
+            srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
+            bot.send_message(
+                chat_id,
+                f"👋 С возвращением, <b>{user['rp_nick']}</b>!\n"
+                f"Сервер: <b>{srv_name}</b>\n\n"
+                f"Чтобы войти на сайт, отправьте сюда код вида <code>ARZ-123456</code> со страницы входа.\n\n"
+                f"Команды:\n"
+                f"• /profile — ваш профиль\n"
+                f"• /setnick Name_Surname — сменить ник\n"
+                f"• /setserver 07 — сменить сервер (01–33)",
+            )
+        return
+
+    # /profile
+    if text == "/profile":
+        if not user:
+            start_registration(bot, chat_id, tg_id)
+            return
+        srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
+        bot.send_message(
+            chat_id,
+            f"👤 <b>Ваш профиль Arizona Market</b>\n\n"
+            f"Никнейм: <b>{user['rp_nick']}</b>\n"
+            f"Сервер: <b>{srv_name}</b>\n"
+            f"Telegram: @{user['tg_username']}",
+        )
+        return
+
+    # /setnick
+    if text.startswith("/setnick"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or not re.match(r"^[A-Za-z0-9_]{3,24}$", parts[1].strip()):
+            bot.send_message(chat_id, "Укажите ник в формате: <code>/setnick Connor_Vercetti</code>")
+            return
+        new_nick = parts[1].strip()
+        srv_id = user["server_id"] if user else "07"
+        upsert_user(tg_id, username, first_name, new_nick, srv_id)
+        bot.send_message(chat_id, f"✅ Никнейм обновлён: <b>{new_nick}</b>")
+        return
+
+    # /setserver
+    if text.startswith("/setserver"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2:
+            bot.send_message(chat_id, "Укажите номер сервера (01–33), например: <code>/setserver 07</code>")
+            return
+        srv = parts[1].strip().zfill(2) if parts[1].strip().isdigit() else parts[1].strip().lower()
+        if srv not in SERVERS_MAP:
+            bot.send_message(chat_id, "Неверный номер сервера. Доступны от <code>01</code> до <code>33</code>.")
+            return
+        nick = user["rp_nick"] if user else (first_name or "Arizona_Player")
+        upsert_user(tg_id, username, first_name, nick, srv)
+        bot.send_message(chat_id, f"✅ Основной сервер изменён на <b>{SERVERS_MAP[srv]}</b>")
+        return
+
+    # Check if user is in registration flow
+    flow = USER_FLOW.get(tg_id)
+    if flow:
+        if flow["step"] == "nick":
+            if not re.match(r"^[A-Za-z0-9_]{3,24}$", text):
+                bot.send_message(
+                    chat_id,
+                    "Ник должен состоять из латинских букв, цифр и <code>_</code> (от 3 до 24 символов), например: <code>Alex_Mercer</code>.",
+                )
+                return
+            flow["nick"] = text
+            flow["step"] = "server"
+            bot.send_message(
+                chat_id,
+                f"Отлично, <b>{text}</b>! Теперь выберите ваш основной сервер Arizona RP "
+                f"(кнопкой ниже или отправьте номер от <code>01</code> до <code>33</code>):",
+                reply_markup=server_keyboard(),
+            )
+            return
+
+        if flow["step"] == "server":
+            srv = text.zfill(2) if text.isdigit() else text.lower()
+            if srv not in SERVERS_MAP:
+                bot.send_message(chat_id, "Введите номер сервера от <code>01</code> до <code>33</code> или нажмите кнопку выше.")
+                return
+            saved_user = upsert_user(tg_id, username, first_name, flow["nick"], srv)
+            pending_code = flow.get("pending_code")
+            USER_FLOW.pop(tg_id, None)
+            bot.send_message(
+                chat_id,
+                f"🎉 Регистрация завершена!\nНик: <b>{saved_user['rp_nick']}</b>\nСервер: <b>{SERVERS_MAP[srv]}</b>",
+            )
+            if pending_code:
+                prompt_code_confirmation(bot, chat_id, saved_user, pending_code)
+            return
+
+    # Direct ARZ-XXXXXX login code pasted by user
+    match = re.search(r"ARZ-\d{6}", text.upper())
+    if match:
+        code = match.group(0)
+        if not user:
+            start_registration(bot, chat_id, tg_id, pending_code=code)
+        else:
+            prompt_code_confirmation(bot, chat_id, user, code)
+        return
+
+    bot.send_message(
+        chat_id,
+        "Отправьте код входа с сайта (например: <code>ARZ-123456</code>) или используйте /profile.",
+    )
+
+
+def handle_callback(bot: TelegramBot, cb: dict):
+    cb_id = cb["id"]
+    data = cb.get("data") or ""
+    msg = cb.get("message", {})
+    chat_id = msg.get("chat", {}).get("id")
+    from_user = cb.get("from", {})
+    tg_id = from_user.get("id")
+    username = from_user.get("username") or ""
+    first_name = from_user.get("first_name") or ""
+
+    if data.startswith("srv:"):
+        srv = data.split(":", 1)[1]
+        flow = USER_FLOW.get(tg_id)
+        if not flow or flow.get("step") != "server":
+            bot.answer_callback(cb_id, "Используйте /setserver для смены сервера.")
+            return
+        saved_user = upsert_user(tg_id, username, first_name, flow["nick"], srv)
+        pending_code = flow.get("pending_code")
+        USER_FLOW.pop(tg_id, None)
+        bot.answer_callback(cb_id, f"Выбран сервер {SERVERS_MAP.get(srv, srv)}")
+        bot.send_message(
+            chat_id,
+            f"🎉 Регистрация завершена!\nНик: <b>{saved_user['rp_nick']}</b>\nСервер: <b>{SERVERS_MAP.get(srv, srv)}</b>",
+        )
+        if pending_code:
+            prompt_code_confirmation(bot, chat_id, saved_user, pending_code)
+        return
+
+    if data.startswith("confirm:"):
+        code = data.split(":", 1)[1]
+        user = get_user_by_tg_id(tg_id)
+        if not user:
+            bot.answer_callback(cb_id, "Сначала завершите регистрацию.")
+            start_registration(bot, chat_id, tg_id, pending_code=code)
+            return
+        ok, message = confirm_auth_session(
+            code, tg_id, user["tg_username"], user["rp_nick"], user["server_id"]
+        )
+        bot.answer_callback(cb_id, message)
+        if ok:
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Вход на Arizona Market подтверждён!</b>\n"
+                f"Вернитесь на сайт — вы уже авторизованы как <b>{user['rp_nick']}</b>.",
+            )
+        else:
+            bot.send_message(chat_id, f"⚠️ {message}")
+        return
+
+    if data.startswith("cancel:"):
+        code = data.split(":", 1)[1]
+        cancel_auth_session(code)
+        bot.answer_callback(cb_id, "Вход отменён.")
+        bot.send_message(chat_id, f"❌ Запрос на вход по коду <code>{code}</code> отменён.")
+
+
+def main():
+    load_env_file()
+    init_db()
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        print("Ошибка: не задан TELEGRAM_BOT_TOKEN.")
+        print("Создайте файл .env на основе .env.example и вставьте токен от @BotFather.")
+        sys.exit(1)
+
+    bot = TelegramBot(token)
+    me = bot.call("getMe", timeout=15)
+    if not me or not me.get("ok"):
+        print("Не удалось подключиться к Telegram Bot API. Проверьте TELEGRAM_BOT_TOKEN.")
+        sys.exit(1)
+
+    bot_username = me["result"]["username"]
+    print(f"Arizona Market Auth Bot запущен: @{bot_username}")
+
+    offset = 0
+    while True:
+        res = bot.call("getUpdates", {"offset": offset, "timeout": 25}, timeout=35)
+        if not res or not res.get("ok"):
+            time.sleep(2)
+            continue
+        for upd in res.get("result", []):
+            offset = upd["update_id"] + 1
+            try:
+                if "message" in upd:
+                    handle_message(bot, upd["message"])
+                elif "callback_query" in upd:
+                    handle_callback(bot, upd["callback_query"])
+            except Exception as exc:
+                print(f"[Handler error] {exc}")
+
+
+if __name__ == "__main__":
+    main()
