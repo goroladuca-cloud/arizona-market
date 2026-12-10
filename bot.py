@@ -40,6 +40,9 @@ SERVERS_MAP = {
     "vc": "Vice City",
 }
 
+SITE_URL = "https://arizona-market.onrender.com"
+MIRROR_URL = "https://arizona-market-mirror.onrender.com"
+
 # In-memory onboarding state: { tg_id: { "step": "nick"|"server", "pending_code": "ARZ-...", "nick": "..." } }
 USER_FLOW = {}
 
@@ -102,12 +105,24 @@ def server_keyboard():
     }
 
 
+def main_menu_keyboard():
+    return {
+        "inline_keyboard": [
+            [{"text": "Открыть Arizona RP Market", "url": SITE_URL}],
+            [
+                {"text": "Мой профиль", "callback_data": "menu:profile"},
+                {"text": "Сменить сервер", "callback_data": "menu:server"},
+            ],
+        ]
+    }
+
+
 def confirm_login_keyboard(code: str):
     return {
         "inline_keyboard": [
             [
-                {"text": "✅ Подтвердить вход", "callback_data": f"confirm:{code}"},
-                {"text": "❌ Отмена", "callback_data": f"cancel:{code}"},
+                {"text": "Подтвердить вход", "callback_data": f"confirm:{code}"},
+                {"text": "Отмена", "callback_data": f"cancel:{code}"},
             ]
         ]
     }
@@ -117,9 +132,9 @@ def start_registration(bot: TelegramBot, chat_id: int, tg_id: int, pending_code:
     USER_FLOW[tg_id] = {"step": "nick", "pending_code": pending_code}
     bot.send_message(
         chat_id,
-        "👋 Добро пожаловать в <b>Arizona Market</b>!\n\n"
-        "Чтобы зарегистрироваться и входить на сайт в 1 клик, введите ваш игровой <b>RP-никнейм</b> "
-        "(например: <code>Connor_Vercetti</code>):",
+        "<b>ARIZONA RP MARKET</b>\n\n"
+        "<blockquote>Регистрация аккаунта для входа на торговую площадку (33 сервера + Vice City).</blockquote>\n\n"
+        "Введите ваш игровой <b>RP-никнейм</b> (например: <code>Connor_Vercetti</code>):",
     )
 
 
@@ -128,27 +143,29 @@ def prompt_code_confirmation(bot: TelegramBot, chat_id: int, user: dict, code: s
     if not session:
         bot.send_message(
             chat_id,
-            f"⚠️ Код <code>{code}</code> не найден. Обновите окно входа на сайте и попробуйте снова.",
+            f"Код <code>{code}</code> не найден. Обновите окно входа на сайте и попробуйте снова.",
         )
         return
     if session["status"] == "expired":
         bot.send_message(
             chat_id,
-            f"⏳ Срок действия кода <code>{code}</code> истёк. Запросите новый код на сайте.",
+            f"Срок действия кода <code>{code}</code> истёк. Запросите новый код на сайте.",
         )
         return
     if session["status"] == "confirmed":
-        bot.send_message(chat_id, f"✅ Код <code>{code}</code> уже подтверждён!")
+        bot.send_message(chat_id, f"Код <code>{code}</code> уже подтверждён.")
         return
 
     srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
     bot.send_message(
         chat_id,
-        f"🔐 <b>Запрос на вход в Arizona Market</b>\n\n"
+        f"<b>ARIZONA RP MARKET · Вход на сайт</b>\n\n"
+        f"<blockquote>"
         f"Код: <code>{code}</code>\n"
-        f"Никнейм: <b>{user['rp_nick']}</b>\n"
-        f"Сервер: <b>{srv_name}</b>\n\n"
-        f"Подтвердите вход, чтобы авторизоваться на сайте:",
+        f"Ник: <b>{user['rp_nick']}</b>\n"
+        f"Сервер: <b>{srv_name}</b>"
+        f"</blockquote>\n\n"
+        f"Подтвердите вход, чтобы авторизоваться в браузере:",
         reply_markup=confirm_login_keyboard(code),
     )
 
@@ -186,14 +203,25 @@ def handle_message(bot: TelegramBot, msg: dict):
             srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
             bot.send_message(
                 chat_id,
-                f"👋 С возвращением, <b>{user['rp_nick']}</b>!\n"
-                f"Сервер: <b>{srv_name}</b>\n\n"
-                f"Чтобы войти на сайт, отправьте сюда код вида <code>ARZ-123456</code> со страницы входа.\n\n"
-                f"Команды:\n"
-                f"• /profile — ваш профиль\n"
-                f"• /setnick Name_Surname — сменить ник\n"
-                f"• /setserver 07 — сменить сервер (01–33)",
+                f"<b>ARIZONA RP MARKET</b>\n\n"
+                f"<blockquote>"
+                f"Игрок: <b>{user['rp_nick']}</b>\n"
+                f"Сервер: <b>{srv_name}</b>"
+                f"</blockquote>\n\n"
+                f"Для входа на сайт отправьте сюда код вида <code>ARZ-123456</code> или перейдите по кнопке ниже.",
+                reply_markup=main_menu_keyboard(),
             )
+        return
+
+    # /site
+    if text == "/site":
+        bot.send_message(
+            chat_id,
+            f"<b>ARIZONA RP MARKET</b>\n\n"
+            f"Основной сайт: {SITE_URL}\n"
+            f"Зеркало: {MIRROR_URL}",
+            reply_markup={"inline_keyboard": [[{"text": "Открыть сайт", "url": SITE_URL}]]},
+        )
         return
 
     # /profile
@@ -204,10 +232,15 @@ def handle_message(bot: TelegramBot, msg: dict):
         srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
         bot.send_message(
             chat_id,
-            f"👤 <b>Ваш профиль Arizona Market</b>\n\n"
-            f"Никнейм: <b>{user['rp_nick']}</b>\n"
+            f"<b>Профиль Arizona RP Market</b>\n\n"
+            f"<blockquote>"
+            f"Ник: <b>{user['rp_nick']}</b>\n"
             f"Сервер: <b>{srv_name}</b>\n"
-            f"Telegram: @{user['tg_username']}",
+            f"Telegram: @{user['tg_username']}"
+            f"</blockquote>\n\n"
+            f"Сменить ник: <code>/setnick Name_Surname</code>\n"
+            f"Сменить сервер: <code>/setserver 07</code>",
+            reply_markup=main_menu_keyboard(),
         )
         return
 
@@ -299,6 +332,39 @@ def handle_callback(bot: TelegramBot, cb: dict):
     tg_id = from_user.get("id")
     username = from_user.get("username") or ""
     first_name = from_user.get("first_name") or ""
+
+    if data == "menu:profile":
+        user = get_user_by_tg_id(tg_id)
+        bot.answer_callback(cb_id)
+        if not user:
+            start_registration(bot, chat_id, tg_id)
+            return
+        srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
+        bot.send_message(
+            chat_id,
+            f"<b>Профиль Arizona RP Market</b>\n\n"
+            f"<blockquote>"
+            f"Ник: <b>{user['rp_nick']}</b>\n"
+            f"Сервер: <b>{srv_name}</b>\n"
+            f"Telegram: @{user['tg_username']}"
+            f"</blockquote>",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    if data == "menu:server":
+        user = get_user_by_tg_id(tg_id)
+        bot.answer_callback(cb_id)
+        if not user:
+            start_registration(bot, chat_id, tg_id)
+            return
+        USER_FLOW[tg_id] = {"step": "server", "nick": user["rp_nick"], "pending_code": None}
+        bot.send_message(
+            chat_id,
+            "Выберите основной сервер (или отправьте номер от <code>01</code> до <code>33</code>):",
+            reply_markup=server_keyboard(),
+        )
+        return
 
     if data.startswith("srv:"):
         srv = data.split(":", 1)[1]
