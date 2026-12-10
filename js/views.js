@@ -1569,26 +1569,6 @@ export function renderPaymentModal(payCtx) {
             : ''
         }
 
-        ${
-          !isPaid && p.provider === 'sbp_manual'
-            ? `<div class="spec-box" style="margin-bottom:12px">
-                 <div class="spec-key">Реквизиты СБП</div>
-                 <div class="spec-val">${escapeHtml(providers.sbp_manual?.requisites || '')}</div>
-                 <div style="font-size:12px;color:var(--text-secondary);margin-top:6px">
-                   Укажите в комментарии <code>${escapeHtml(p.id)}</code>. Администратор подтвердит оплату в боте.
-                 </div>
-               </div>`
-            : ''
-        }
-
-        ${
-          !isPaid && p.provider === 'sandbox'
-            ? `<button type="button" class="btn btn-primary" style="width:100%;margin-bottom:10px" data-action="confirm-sandbox-pay" data-id="${escapeHtml(p.id)}">
-                 Подтвердить тестовую оплату (${formatExactNumber(p.amount_rub)} ₽)
-               </button>`
-            : ''
-        }
-
         <div style="display:flex;gap:8px">
           <button type="button" class="btn btn-secondary" style="flex:1" data-action="check-payment-now" data-id="${escapeHtml(p.id)}">Проверить статус</button>
           <button type="button" class="btn btn-ghost" data-action="close-modal">Закрыть</button>
