@@ -180,7 +180,7 @@ function renderApp() {
   if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
 
   // Restore focus for continuous typing inputs
-  if (activeId && ['global-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate'].includes(activeId)) {
+  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate'].includes(activeId)) {
     const restored = document.getElementById(activeId);
     if (restored) {
       restored.focus();
@@ -260,6 +260,12 @@ document.addEventListener('click', (e) => {
 
   if (action === 'set-deal-type') {
     state.filters.dealType = target.dataset.deal;
+    notify();
+    return;
+  }
+
+  if (action === 'clear-search') {
+    state.filters.query = '';
     notify();
     return;
   }
@@ -503,6 +509,9 @@ document.addEventListener('input', (e) => {
     state.filters.query = e.target.value;
     if (state.view !== 'catalog') state.view = 'catalog';
     notify();
+  } else if (id === 'analytics-search-input') {
+    state.analyticsQuery = e.target.value;
+    notify();
   } else if (id === 'filter-min-price') {
     state.filters.minPrice = e.target.value;
     notify();
@@ -533,6 +542,9 @@ document.addEventListener('change', (e) => {
   if (id === 'global-server-select') {
     state.filters.serverId = e.target.value;
     if (state.view !== 'catalog') state.view = 'catalog';
+    notify();
+  } else if (id === 'analytics-cat-select') {
+    state.analyticsCategory = e.target.value;
     notify();
   } else if (id === 'catalog-sort-select') {
     state.filters.sort = e.target.value;
