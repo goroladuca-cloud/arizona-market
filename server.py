@@ -92,6 +92,25 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
 
+        if parsed.path == "/api/tg-webhook":
+            token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+            if not token:
+                self.send_json(503, {"error": "Bot not configured"})
+                return
+            upd = self.read_json_body()
+            if upd:
+                import bot as tg_bot
+                client = tg_bot.TelegramBot(token)
+                try:
+                    if "message" in upd:
+                        tg_bot.handle_message(client, upd["message"])
+                    elif "callback_query" in upd:
+                        tg_bot.handle_callback(client, upd["callback_query"])
+                except Exception as exc:
+                    print(f"[Webhook handler error] {exc}")
+            self.send_json(200, {"ok": True})
+            return
+
         if parsed.path == "/api/upload":
             data = self.read_json_body()
             data_url = data.get("dataUrl") or ""
@@ -154,10 +173,24 @@ class ReusableHTTPServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
 
-if __name__ == "__main__":
-    if os.environ.get("RUN_BOT_INLINE") == "1" and os.environ.get("TELEGRAM_BOT_TOKEN"):
-        import bot as tg_bot
+def configure_telegram_bot():
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        return
+    import bot as tg_bot
+
+    external_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    if external_url:
+        webhook_url = f"{external_url}/api/tg-webhook"
+        client = tg_bot.TelegramBot(token)
+        res = client.call("setWebhook", {"url": webhook_url, "drop_pending_updates": False}, timeout=15)
+        print(f"Telegram Webhook registered: {webhook_url} -> {bool(res and res.get('ok'))}")
+    elif os.environ.get("RUN_BOT_INLINE") == "1":
         threading.Thread(target=tg_bot.main, daemon=True).start()
+
+
+if __name__ == "__main__":
+    threading.Thread(target=configure_telegram_bot, daemon=True).start()
 
     with ReusableHTTPServer((HOST, PORT), ArizonaHandler) as httpd:
         cfg = get_bot_config()
