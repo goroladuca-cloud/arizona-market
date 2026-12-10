@@ -13,7 +13,7 @@ import {
   AUTO_SEND_CHANNELS,
 } from './data.js';
 
-const STORAGE_KEY = 'arizona_market_v3_state';
+const STORAGE_KEY = 'arizona_market_v4_state';
 
 function loadSavedState() {
   try {
@@ -29,32 +29,27 @@ const saved = loadSavedState();
 
 export const state = {
   view: 'catalog', // catalog | analytics | vip | chats | favorites | searches | my-listings
+  profileTab: 'listings', // listings | vip | settings
+  serverMenuOpen: false,
   currency: saved?.currency || 'SA$', // SA$ | VC$
   vcRate: saved?.vcRate || VC_EXCHANGE_RATE,
-  user: saved?.user || null, // { id, nick, tg, serverId, verified, rating, deals }
-  walletBalance: saved?.walletBalance ?? 500, // Demo RUB balance for testing VIP & Auto-send
+  user: saved?.user || null, // { id, nick, tg, serverId, verified, rating, deals, bio }
+  walletBalance: saved?.walletBalance ?? 500, // Demo RUB balance for logged-in account
+  walletHistory: saved?.walletHistory || [],
   subscription: saved?.subscription || null, // { tier: 'vip'|'vip_pro'|'vip_plus', activeUntil: string }
   autoSend: saved?.autoSend || {
     enabled: false,
     intervalMin: 60,
     channels: ['tg_server', 'tg_vc'],
-    listingId: 'lot-101',
-    logs: [
-      {
-        id: 'log-1',
-        time: '19:45',
-        channel: 'Vice City Trade TG',
-        listingTitle: 'Магический воздушный шар #3 (+16 Дефф)',
-        status: 'Отправлено · 42 просмотра',
-      },
-    ],
+    listingId: '',
+    logs: [],
   },
   sellers: saved?.sellers || structuredClone(INITIAL_SELLERS),
   listings: saved?.listings || structuredClone(INITIAL_LISTINGS),
-  favorites: saved?.favorites || ['lot-101', 'lot-107'],
+  favorites: saved?.favorites || [],
   savedSearches: saved?.savedSearches || structuredClone(INITIAL_SAVED_SEARCHES),
   chats: saved?.chats || structuredClone(INITIAL_CHATS),
-  activeChatId: saved?.chats?.[0]?.id || INITIAL_CHATS[0].id,
+  activeChatId: saved?.chats?.[0]?.id || null,
   selectedAnalyticsId: 'an-1',
   filters: {
     serverId: 'all',
@@ -92,6 +87,7 @@ export function persistState() {
         vcRate: state.vcRate,
         user: state.user,
         walletBalance: state.walletBalance,
+        walletHistory: state.walletHistory,
         subscription: state.subscription,
         autoSend: state.autoSend,
         sellers: state.sellers,
@@ -353,6 +349,15 @@ export function loginWithTelegram({ nick, tg, serverId }) {
   notify();
 }
 
+export function updateUserProfile({ nick, serverId, bio }) {
+  if (!state.user) return;
+  if (nick && nick.trim()) state.user.nick = nick.trim();
+  if (serverId) state.user.serverId = serverId;
+  if (typeof bio === 'string') state.user.bio = bio.trim();
+  state.sellers[state.user.id] = state.user;
+  notify();
+}
+
 export function logoutUser() {
   state.user = null;
   notify();
@@ -360,7 +365,7 @@ export function logoutUser() {
 
 export function addListing(payload) {
   if (!state.user) {
-    loginWithTelegram({ nick: 'Ghost_Arizona', tg: '@ghost_arz', serverId: payload.serverId || '07' });
+    return null;
   }
   const priceSA = payload.currency === 'VC$' ? vcToSa(payload.price) : payload.price;
   const newLot = {
@@ -511,13 +516,25 @@ export function getTierBadgeLabel(tierId) {
 }
 
 export function topUpWallet(amountRub) {
+  if (!state.user) return { ok: false, needAuth: true, error: 'Сначала войдите в аккаунт' };
   const add = Number(amountRub) || 0;
-  if (add <= 0) return;
+  if (add <= 0) return { ok: false, error: 'Неверная сумма' };
   state.walletBalance += add;
+  state.walletHistory.unshift({
+    id: 'tx-' + Date.now(),
+    title: 'Пополнение AM-Баланса',
+    amount: `+${add} ₽`,
+    tone: 'plus',
+    time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+  });
   notify();
+  return { ok: true };
 }
 
 export function purchaseVipPlan(tierId) {
+  if (!state.user) {
+    return { ok: false, needAuth: true, error: 'Войдите в аккаунт через Telegram, чтобы купить VIP' };
+  }
   const plan = getVipPlan(tierId);
   if (!plan) return { ok: false, error: 'Тариф не найден' };
   if (state.walletBalance < plan.priceRub) {
@@ -530,16 +547,20 @@ export function purchaseVipPlan(tierId) {
     name: plan.name,
     activeUntil: until,
   };
+  state.walletHistory.unshift({
+    id: 'tx-' + Date.now(),
+    title: `Подписка ${plan.name} (30 дней)`,
+    amount: `-${plan.priceRub} ₽`,
+    tone: 'minus',
+    time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+  });
   // Automatically upgrade user's active listings to this tier
-  if (state.user) {
-    state.listings.forEach((l) => {
-      if (l.sellerId === state.user.id) {
-        l.vip = true;
-        l.vipTier = plan.id;
-      }
-    });
-  }
-  // Adjust autoSend interval to allowed minimum
+  state.listings.forEach((l) => {
+    if (l.sellerId === state.user.id) {
+      l.vip = true;
+      l.vipTier = plan.id;
+    }
+  });
   if (state.autoSend.intervalMin < plan.autoSendMinInterval) {
     state.autoSend.intervalMin = plan.autoSendMinInterval;
   }
@@ -548,6 +569,9 @@ export function purchaseVipPlan(tierId) {
 }
 
 export function applyBoostToListing(listingId, boostId) {
+  if (!state.user) {
+    return { ok: false, needAuth: true, error: 'Войдите в аккаунт, чтобы активировать услугу' };
+  }
   const boost = ONE_TIME_BOOSTS.find((b) => b.id === boostId);
   const lot = state.listings.find((l) => l.id === listingId);
   if (!boost || !lot) return { ok: false, error: 'Лот или услуга не найдены' };
@@ -559,6 +583,13 @@ export function applyBoostToListing(listingId, boostId) {
   }
 
   state.walletBalance -= finalPrice;
+  state.walletHistory.unshift({
+    id: 'tx-' + Date.now(),
+    title: `${boost.name} · ${lot.title}`,
+    amount: `-${finalPrice} ₽`,
+    tone: 'minus',
+    time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+  });
   if (boostId === 'boost_autosend') {
     lot.autoSendEnabled = true;
   } else if (boostId === 'boost_pin') {
