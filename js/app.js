@@ -1,0 +1,717 @@
+// Main Application Controller & Event Wiring
+import {
+  state,
+  subscribe,
+  notify,
+  toggleFavorite,
+  saveCurrentSearch,
+  deleteSavedSearch,
+  applySavedSearch,
+  loginWithTelegram,
+  logoutUser,
+  addListing,
+  bumpListing,
+  deleteListing,
+  openOrCreateChat,
+  sendChatMessage,
+  addSellerReview,
+  topUpWallet,
+  purchaseVipPlan,
+  applyBoostToListing,
+  buildVrAdText,
+  triggerAutoSendNow,
+} from './store.js';
+import {
+  renderTopbar,
+  renderMobileNav,
+  renderCatalogView,
+  renderAnalyticsView,
+  renderVipView,
+  renderChatsView,
+  renderFavoritesView,
+  renderSavedSearchesView,
+  renderMyListingsView,
+  renderListingModal,
+  renderSellerModal,
+  renderPostModal,
+  renderAuthModal,
+} from './views.js';
+
+const topbarEl = document.getElementById('topbar');
+const mainEl = document.getElementById('main-view');
+const mobileNavEl = document.getElementById('mobile-nav');
+const modalRootEl = document.getElementById('modal-root');
+const toastRootEl = document.getElementById('toast-root');
+
+let currentModal = null; // { type: 'listing'|'seller'|'post'|'auth', id?: string }
+let authSession = null;
+let authPollTimer = null;
+let pendingPostImages = [];
+
+function stopAuthPolling() {
+  if (authPollTimer) {
+    clearInterval(authPollTimer);
+    authPollTimer = null;
+  }
+}
+
+async function startTelegramAuthSession() {
+  stopAuthPolling();
+  try {
+    const res = await fetch('/api/auth/start', { method: 'POST' });
+    if (!res.ok) throw new Error('API error');
+    authSession = await res.json();
+    authSession.status = 'pending';
+  } catch {
+    // Offline fallback if opened via file://
+    const fallbackCode = 'ARZ-' + Math.floor(100000 + Math.random() * 900000);
+    authSession = {
+      code: fallbackCode,
+      botUsername: 'arizona_market_auth_bot',
+      deepLink: `https://t.me/arizona_market_auth_bot?start=login_${fallbackCode}`,
+      botConfigured: false,
+      status: 'pending',
+    };
+  }
+  if (currentModal?.type === 'auth') renderModal();
+
+  // Poll server every 2s for Telegram bot confirmation
+  authPollTimer = setInterval(async () => {
+    if (!authSession || currentModal?.type !== 'auth') {
+      stopAuthPolling();
+      return;
+    }
+    try {
+      const r = await fetch(`/api/auth/status?code=${encodeURIComponent(authSession.code)}`);
+      if (!r.ok) return;
+      const data = await r.json();
+      if (data.status === 'confirmed') {
+        stopAuthPolling();
+        loginWithTelegram({
+          nick: data.rp_nick || 'Arizona_Player',
+          tg: data.tg_username || '@telegram_user',
+          serverId: data.server_id || '07',
+        });
+        closeModal();
+        showToast(`Вход через Telegram подтверждён! Привет, ${data.rp_nick}`, 'success');
+      } else if (data.status === 'cancelled' || data.status === 'expired') {
+        authSession.status = data.status;
+        stopAuthPolling();
+        renderModal();
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  }, 2000);
+}
+
+function showToast(message, type = 'default') {
+  const el = document.createElement('div');
+  el.className = `toast ${type === 'success' ? 'toast-success' : ''}`;
+  el.textContent = message;
+  toastRootEl.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+function openModal(modal) {
+  currentModal = modal;
+  renderModal();
+}
+
+function closeModal() {
+  stopAuthPolling();
+  currentModal = null;
+  modalRootEl.classList.add('hidden');
+  modalRootEl.innerHTML = '';
+}
+
+function renderModal() {
+  if (!currentModal) {
+    modalRootEl.classList.add('hidden');
+    return;
+  }
+  let html = '';
+  if (currentModal.type === 'listing') html = renderListingModal(currentModal.id);
+  else if (currentModal.type === 'seller') html = renderSellerModal(currentModal.id);
+  else if (currentModal.type === 'post') html = renderPostModal();
+  else if (currentModal.type === 'auth') html = renderAuthModal(authSession);
+
+  modalRootEl.innerHTML = html;
+  modalRootEl.classList.remove('hidden');
+}
+
+function renderApp() {
+  // Preserve search focus & cursor if user is typing in global search
+  const activeEl = document.activeElement;
+  const activeId = activeEl?.id;
+  const selectionStart = activeEl?.selectionStart;
+
+  topbarEl.innerHTML = renderTopbar();
+  mobileNavEl.innerHTML = renderMobileNav();
+
+  switch (state.view) {
+    case 'analytics':
+      mainEl.innerHTML = renderAnalyticsView();
+      break;
+    case 'vip':
+      mainEl.innerHTML = renderVipView();
+      break;
+    case 'chats':
+      mainEl.innerHTML = renderChatsView();
+      break;
+    case 'favorites':
+      mainEl.innerHTML = renderFavoritesView();
+      break;
+    case 'searches':
+      mainEl.innerHTML = renderSavedSearchesView();
+      break;
+    case 'my-listings':
+      mainEl.innerHTML = renderMyListingsView();
+      break;
+    default:
+      mainEl.innerHTML = renderCatalogView();
+  }
+
+  if (currentModal) renderModal();
+
+  // Scroll chat to bottom
+  const msgBox = document.getElementById('chat-messages-box');
+  if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+
+  // Restore focus for continuous typing inputs
+  if (activeId && ['global-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate'].includes(activeId)) {
+    const restored = document.getElementById(activeId);
+    if (restored) {
+      restored.focus();
+      if (typeof selectionStart === 'number' && restored.type === 'text') {
+        restored.setSelectionRange(selectionStart, selectionStart);
+      }
+    }
+  }
+}
+
+// ==================== GLOBAL CLICK DELEGATION ====================
+document.addEventListener('click', (e) => {
+  // Close modal when clicking backdrop directly
+  if (e.target === modalRootEl) {
+    closeModal();
+    return;
+  }
+
+  const target = e.target.closest('[data-action]');
+  if (!target) return;
+
+  const action = target.dataset.action;
+
+  if (action === 'toggle-fav') {
+    e.stopPropagation();
+    const added = toggleFavorite(target.dataset.id);
+    showToast(added ? 'Добавлено в избранное' : 'Убрано из избранного', added ? 'success' : 'default');
+    return;
+  }
+
+  if (action === 'nav') {
+    state.view = target.dataset.view;
+    closeModal();
+    notify();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+
+  if (action === 'set-currency') {
+    state.currency = target.dataset.currency;
+    notify();
+    return;
+  }
+
+  if (action === 'set-category') {
+    state.filters.category = target.dataset.category;
+    notify();
+    return;
+  }
+
+  if (action === 'set-deal-type') {
+    state.filters.dealType = target.dataset.deal;
+    notify();
+    return;
+  }
+
+  if (action === 'reset-filters') {
+    state.filters = {
+      serverId: 'all',
+      category: 'all',
+      dealType: 'all',
+      query: '',
+      minPrice: '',
+      maxPrice: '',
+      vcOnly: false,
+      verifiedOnly: false,
+      sort: 'newest',
+    };
+    notify();
+    showToast('Фильтры сброшены');
+    return;
+  }
+
+  if (action === 'save-search') {
+    const label = state.filters.query
+      ? `Поиск «${state.filters.query}»`
+      : 'Подписка на текущие фильтры';
+    saveCurrentSearch(label);
+    showToast('Поиск сохранён! Уведомления включены.', 'success');
+    return;
+  }
+
+  if (action === 'apply-saved-search') {
+    applySavedSearch(target.dataset.id);
+    showToast('Фильтры применены');
+    return;
+  }
+
+  if (action === 'delete-saved-search') {
+    deleteSavedSearch(target.dataset.id);
+    showToast('Поиск удалён');
+    return;
+  }
+
+  if (action === 'open-listing') {
+    const item = state.listings.find((l) => l.id === target.dataset.id);
+    if (item) {
+      item.views += 1;
+      openModal({ type: 'listing', id: item.id });
+    }
+    return;
+  }
+
+  if (action === 'open-seller') {
+    openModal({ type: 'seller', id: target.dataset.id });
+    return;
+  }
+
+  if (action === 'open-post-modal') {
+    pendingPostImages = [];
+    openModal({ type: 'post' });
+    return;
+  }
+
+  if (action === 'open-auth-modal') {
+    openModal({ type: 'auth' });
+    startTelegramAuthSession();
+    return;
+  }
+
+  if (action === 'refresh-auth-code') {
+    startTelegramAuthSession();
+    showToast('Сгенерирован новый код входа');
+    return;
+  }
+
+  if (action === 'copy-auth-code') {
+    const code = target.dataset.code;
+    if (code && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).catch(() => {});
+    }
+    showToast(`Код ${code} скопирован! Отправьте его боту в Telegram.`, 'success');
+    return;
+  }
+
+  if (action === 'pick-post-images') {
+    document.getElementById('post-image-file')?.click();
+    return;
+  }
+
+  if (action === 'remove-post-thumb') {
+    const idx = Number(target.dataset.index);
+    if (!Number.isNaN(idx)) {
+      pendingPostImages.splice(idx, 1);
+      renderPostThumbs();
+    }
+    return;
+  }
+
+  if (action === 'select-detail-photo') {
+    const src = target.dataset.src;
+    const mainBox = document.getElementById('detail-main-media');
+    if (mainBox && src) {
+      mainBox.innerHTML = `<img src="${src}" alt="Фото лота" class="listing-photo" />`;
+    }
+    document.querySelectorAll('.detail-thumb-btn').forEach((b) => b.classList.remove('active'));
+    target.classList.add('active');
+    return;
+  }
+
+  if (action === 'close-modal') {
+    e.stopPropagation();
+    closeModal();
+    return;
+  }
+
+  if (action === 'start-chat') {
+    closeModal();
+    openOrCreateChat(target.dataset.id);
+    return;
+  }
+
+  if (action === 'select-chat') {
+    const chat = state.chats.find((c) => c.id === target.dataset.id);
+    if (chat) {
+      chat.unread = 0;
+      state.activeChatId = chat.id;
+      notify();
+    }
+    return;
+  }
+
+  if (action === 'quick-msg') {
+    if (state.activeChatId) {
+      sendChatMessage(state.activeChatId, target.dataset.text);
+    }
+    return;
+  }
+
+  if (action === 'select-analytics') {
+    state.selectedAnalyticsId = target.dataset.id;
+    notify();
+    return;
+  }
+
+  if (action === 'bump-listing') {
+    bumpListing(target.dataset.id);
+    showToast('Объявление поднято в VIP-топ!', 'success');
+    return;
+  }
+
+  if (action === 'delete-listing') {
+    deleteListing(target.dataset.id);
+    closeModal();
+    showToast('Объявление снято с публикации');
+    return;
+  }
+
+  if (action === 'logout') {
+    logoutUser();
+    showToast('Вы вышли из аккаунта');
+    return;
+  }
+
+  if (action === 'topup-wallet') {
+    const amount = Number(target.dataset.amount) || 500;
+    topUpWallet(amount);
+    showToast(`Баланс пополнен на +${amount} ₽`, 'success');
+    return;
+  }
+
+  if (action === 'buy-vip') {
+    const res = purchaseVipPlan(target.dataset.tier);
+    if (res.ok) {
+      showToast(`Тариф ${res.plan.name} успешно активирован!`, 'success');
+    } else {
+      showToast(res.error);
+    }
+    return;
+  }
+
+  if (action === 'quick-boost') {
+    const res = applyBoostToListing(target.dataset.id, target.dataset.boost);
+    if (res.ok) {
+      showToast(`Услуга «${res.boost.name}» активирована (-${res.finalPrice} ₽)`, 'success');
+    } else {
+      showToast(res.error);
+    }
+    return;
+  }
+
+  if (action === 'trigger-autosend') {
+    const res = triggerAutoSendNow(target.dataset.id);
+    if (res.ok) {
+      showToast(`Лот отправлен в ${res.count} канал(а)!`, 'success');
+    } else {
+      showToast(res.error);
+    }
+    return;
+  }
+
+  if (action === 'copy-vr') {
+    const lot = state.listings.find((l) => l.id === target.dataset.id);
+    if (lot) {
+      const text = buildVrAdText(lot);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+      showToast('Строка для /vr скопирована в буфер обмена!', 'success');
+    }
+    return;
+  }
+});
+
+// ==================== INPUT & CHANGE HANDLERS ====================
+document.addEventListener('input', (e) => {
+  const id = e.target.id;
+  if (id === 'global-search-input') {
+    state.filters.query = e.target.value;
+    if (state.view !== 'catalog') state.view = 'catalog';
+    notify();
+  } else if (id === 'filter-min-price') {
+    state.filters.minPrice = e.target.value;
+    notify();
+  } else if (id === 'filter-max-price') {
+    state.filters.maxPrice = e.target.value;
+    notify();
+  } else if (id === 'vc-rate-input') {
+    const val = Number(e.target.value);
+    if (val >= 50 && val <= 300) {
+      state.vcRate = val;
+      state.calc.rate = val;
+      notify();
+    }
+  } else if (id === 'calc-buy') {
+    state.calc.buyPriceVC = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'calc-sell') {
+    state.calc.sellPriceVC = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'calc-rate') {
+    state.calc.rate = Number(e.target.value) || 105;
+    notify();
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const id = e.target.id;
+  if (id === 'global-server-select') {
+    state.filters.serverId = e.target.value;
+    if (state.view !== 'catalog') state.view = 'catalog';
+    notify();
+  } else if (id === 'catalog-sort-select') {
+    state.filters.sort = e.target.value;
+    notify();
+  } else if (id === 'filter-vc-only') {
+    state.filters.vcOnly = e.target.checked;
+    notify();
+  } else if (id === 'filter-verified-only') {
+    state.filters.verifiedOnly = e.target.checked;
+    notify();
+  } else if (id === 'calc-comm') {
+    state.calc.commissionPct = Number(e.target.value);
+    notify();
+  } else if (id === 'autosend-enabled-toggle') {
+    state.autoSend.enabled = e.target.checked;
+    notify();
+    showToast(state.autoSend.enabled ? 'Автоотправка лотов запущена' : 'Автоотправка поставлена на паузу', state.autoSend.enabled ? 'success' : 'default');
+  } else if (id === 'autosend-listing-select') {
+    state.autoSend.listingId = e.target.value;
+    notify();
+  } else if (id === 'autosend-interval-select') {
+    state.autoSend.intervalMin = Number(e.target.value) || 60;
+    notify();
+  } else if (e.target.classList.contains('autosend-channel-cb')) {
+    const val = e.target.value;
+    const set = new Set(state.autoSend.channels);
+    if (e.target.checked) set.add(val);
+    else set.delete(val);
+    state.autoSend.channels = Array.from(set);
+    notify();
+  } else if (id === 'post-image-file') {
+    const files = Array.from(e.target.files || []);
+    if (files.length) handleListingImageFiles(files);
+    e.target.value = '';
+  }
+});
+
+// ==================== IMAGE UPLOAD HANDLER (MULTI-PHOTO) ====================
+function renderPostThumbs() {
+  const grid = document.getElementById('post-thumbs-grid');
+  if (!grid) return;
+  if (!pendingPostImages.length) {
+    grid.classList.add('hidden');
+    grid.innerHTML = '';
+    return;
+  }
+  grid.classList.remove('hidden');
+  grid.innerHTML = pendingPostImages
+    .map(
+      (url, i) => `
+      <div class="upload-thumb">
+        <img src="${url}" alt="Фото ${i + 1}" />
+        <button type="button" class="upload-thumb-del" data-action="remove-post-thumb" data-index="${i}" title="Удалить">×</button>
+      </div>`
+    )
+    .join('');
+}
+
+async function handleListingImageFiles(files) {
+  const remaining = Math.max(0, 5 - pendingPostImages.length);
+  if (!remaining) {
+    showToast('Максимум 5 изображений на один лот');
+    return;
+  }
+  const batch = files.slice(0, remaining);
+  for (const file of batch) {
+    if (!file.type.startsWith('image/')) {
+      showToast('Нужен файл изображения (PNG, JPG, WebP)');
+      continue;
+    }
+    if (file.size > 6 * 1024 * 1024) {
+      showToast(`Файл ${file.name} больше 6 МБ`);
+      continue;
+    }
+    const dataUrl = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.readAsDataURL(file);
+    });
+    let finalUrl = dataUrl;
+    try {
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.url) finalUrl = json.url;
+      }
+    } catch {
+      // Fallback to inline data URL
+    }
+    pendingPostImages.push(finalUrl);
+  }
+  renderPostThumbs();
+  showToast('Фото загружено', 'success');
+}
+
+document.addEventListener('click', (e) => {
+  const dz = e.target.closest('#post-upload-dropzone');
+  if (dz) {
+    document.getElementById('post-image-file')?.click();
+  }
+});
+
+document.addEventListener('dragover', (e) => {
+  const dz = e.target.closest('#post-upload-dropzone');
+  if (dz) {
+    e.preventDefault();
+    dz.classList.add('dragover');
+  }
+});
+
+document.addEventListener('dragleave', (e) => {
+  const dz = e.target.closest('#post-upload-dropzone');
+  if (dz) dz.classList.remove('dragover');
+});
+
+document.addEventListener('drop', (e) => {
+  const dz = e.target.closest('#post-upload-dropzone');
+  if (dz) {
+    e.preventDefault();
+    dz.classList.remove('dragover');
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length) handleListingImageFiles(files);
+  }
+});
+
+// ==================== FORM SUBMISSIONS ====================
+document.addEventListener('submit', (e) => {
+  const form = e.target;
+
+  if (form.id === 'chat-send-form') {
+    e.preventDefault();
+    const input = document.getElementById('chat-input');
+    if (input && input.value.trim()) {
+      sendChatMessage(form.dataset.chatId, input.value);
+      input.value = '';
+    }
+    return;
+  }
+
+  if (form.id === 'auth-form') {
+    e.preventDefault();
+    const nick = document.getElementById('auth-nick').value;
+    const tg = document.getElementById('auth-tg').value;
+    const serverId = document.getElementById('auth-server').value;
+    fetch('/api/auth/demo-confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: authSession?.code || '', nick, tg, serverId }),
+    }).catch(() => {});
+    loginWithTelegram({ nick, tg, serverId });
+    closeModal();
+    showToast('Успешный вход через Telegram!', 'success');
+    return;
+  }
+
+  if (form.id === 'post-listing-form') {
+    e.preventDefault();
+    const title = document.getElementById('post-title').value;
+    const category = document.getElementById('post-category').value;
+    const dealType = document.getElementById('post-deal').value;
+    const serverId = document.getElementById('post-server').value;
+    const price = Number(document.getElementById('post-price').value);
+    const currency = document.getElementById('post-currency').value;
+    const spec1 = document.getElementById('post-spec1').value.trim();
+    const tagsRaw = document.getElementById('post-tags').value;
+    const description = document.getElementById('post-desc').value;
+    const vcAvailable = document.getElementById('post-vc').checked;
+    const autoSendEnabled = document.getElementById('post-autosend')?.checked || false;
+    const vip = document.getElementById('post-vip').checked;
+    const images = [...pendingPostImages];
+    const image = images[0] || '';
+
+    const tags = tagsRaw
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    const themes = ['crimson', 'gold', 'emerald', 'violet', 'cyan', 'amber'];
+    const artTheme = themes[Math.floor(Math.random() * themes.length)];
+
+    addListing({
+      title,
+      category,
+      dealType,
+      serverId,
+      price,
+      currency,
+      vcAvailable,
+      autoSendEnabled,
+      vip,
+      image,
+      images,
+      artTheme,
+      specs: spec1 ? { 'Параметры': spec1, 'Передача': vcAvailable ? 'Сервер / Vice City' : 'На сервере' } : { 'Передача': vcAvailable ? 'Сервер / Vice City' : 'На сервере' },
+      tags: tags.length ? tags : [vcAvailable ? 'Vice City' : 'Торг'],
+      description,
+    });
+
+    closeModal();
+    state.view = 'catalog';
+    notify();
+    showToast('Объявление опубликовано!', 'success');
+    return;
+  }
+
+  if (form.id === 'seller-review-form') {
+    e.preventDefault();
+    const rating = document.getElementById('review-rating').value;
+    const text = document.getElementById('review-text').value;
+    addSellerReview(form.dataset.sellerId, rating, text);
+    showToast('Отзыв опубликован', 'success');
+    return;
+  }
+});
+
+// ==================== KEYBOARD SHORTCUTS ====================
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && currentModal) {
+    closeModal();
+  }
+  if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') {
+    e.preventDefault();
+    const search = document.getElementById('global-search-input');
+    if (search) search.focus();
+  }
+});
+
+// Subscribe & Initial Render
+subscribe(renderApp);
+renderApp();
