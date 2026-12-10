@@ -97,11 +97,15 @@ export function renderTopbar() {
           type="text"
           id="global-search-input"
           class="search-input"
-          placeholder="Маг шар, Brabus, сет -90, Хикка..."
+          placeholder="Поиск по названию..."
           value="${escapeHtml(state.filters.query)}"
           autocomplete="off"
         />
-        <span class="search-kbd">/</span>
+        ${
+          state.filters.query
+            ? `<button type="button" data-action="clear-search" style="position:absolute;right:8px;color:var(--text-secondary);font-size:16px;padding:2px 6px" title="Очистить">×</button>`
+            : '<span class="search-kbd">/</span>'
+        }
       </div>
 
       <div class="currency-switch" role="group" aria-label="Валюта отображения">
@@ -248,8 +252,8 @@ export function renderListingCard(item) {
             <span class="seller-nick">${escapeHtml(seller.nick)}</span>
             ${seller.verified ? `<span style="color:#38BDF8;display:inline-flex" title="Проверенный продавец">${icon('verified', 13)}</span>` : ''}
           </div>
-          <div class="rating-chip tabular">
-            ${icon('star', 12)} ${seller.rating}
+          <div class="rating-chip tabular" title="Рейтинг и выполненные сделки">
+            ${icon('star', 12)} ${seller.deals > 0 ? `${seller.rating} (${seller.deals})` : '0'}
           </div>
         </div>
       </div>
@@ -390,41 +394,55 @@ export function renderCatalogView() {
 // ==================== ANALYTICS VIEW ====================
 function buildSvgPriceChart(history) {
   const w = 640;
-  const h = 190;
-  const padX = 28;
-  const padY = 20;
-  const min = Math.min(...history) * 0.96;
-  const max = Math.max(...history) * 1.04;
+  const h = 200;
+  const padL = 56;
+  const padR = 18;
+  const padT = 18;
+  const padB = 28;
+  const minVal = Math.min(...history);
+  const maxVal = Math.max(...history);
+  const min = minVal * 0.97;
+  const max = maxVal * 1.03;
+  const mid = (min + max) / 2;
   const range = max - min || 1;
 
   const pts = history.map((val, idx) => {
-    const x = padX + (idx / (history.length - 1)) * (w - padX * 2);
-    const y = h - padY - ((val - min) / range) * (h - padY * 2);
+    const x = padL + (idx / (history.length - 1)) * (w - padL - padR);
+    const y = h - padB - ((val - min) / range) * (h - padT - padB);
     return { x, y, val };
   });
 
+  const fmtAxis = (v) => (v >= 1 ? `${v.toFixed(1)}кк` : `${Math.round(v * 1000)}к`);
   const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-  const areaPath = `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${h - padY} L${pts[0].x.toFixed(1)},${h - padY} Z`;
+  const areaPath = `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${h - padB} L${pts[0].x.toFixed(1)},${h - padB} Z`;
 
   return `
-    <svg viewBox="0 0 ${w} ${h}" width="100%" height="100%" preserveAspectRatio="none">
+    <svg viewBox="0 0 ${w} ${h}" width="100%" height="100%">
       <defs>
         <linearGradient id="chartAreaGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#FF3B5C" stop-opacity="0.35"/>
-          <stop offset="100%" stop-color="#FF3B5C" stop-opacity="0"/>
+          <stop offset="0%" stop-color="#E62E4D" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="#E62E4D" stop-opacity="0"/>
         </linearGradient>
       </defs>
       <g stroke="rgba(255,255,255,0.06)" stroke-width="1">
-        <line x1="${padX}" y1="${padY}" x2="${w - padX}" y2="${padY}"/>
-        <line x1="${padX}" y1="${h / 2}" x2="${w - padX}" y2="${h / 2}"/>
-        <line x1="${padX}" y1="${h - padY}" x2="${w - padX}" y2="${h - padY}"/>
+        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}"/>
+        <line x1="${padL}" y1="${(padT + h - padB) / 2}" x2="${w - padR}" y2="${(padT + h - padB) / 2}"/>
+        <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}"/>
+      </g>
+      <g fill="#7A8499" font-size="11" font-family="Onest, sans-serif">
+        <text x="${padL - 8}" y="${padT + 4}" text-anchor="end">${fmtAxis(max)}</text>
+        <text x="${padL - 8}" y="${(padT + h - padB) / 2 + 4}" text-anchor="end">${fmtAxis(mid)}</text>
+        <text x="${padL - 8}" y="${h - padB + 4}" text-anchor="end">${fmtAxis(min)}</text>
+        <text x="${padL}" y="${h - 8}" text-anchor="start">30 дн назад</text>
+        <text x="${(padL + w - padR) / 2}" y="${h - 8}" text-anchor="middle">15 дн назад</text>
+        <text x="${w - padR}" y="${h - 8}" text-anchor="end">Сегодня</text>
       </g>
       <path d="${areaPath}" fill="url(#chartAreaGrad)"/>
-      <path d="${linePath}" fill="none" stroke="#FF3B5C" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="${linePath}" fill="none" stroke="#E62E4D" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
       ${pts
         .map(
           (p, i) => `
-          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${i === pts.length - 1 ? 5 : 3}" fill="${i === pts.length - 1 ? '#F5B041' : '#FF3B5C'}">
+          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${i === pts.length - 1 ? 4.5 : 2.8}" fill="${i === pts.length - 1 ? '#F2A93B' : '#E62E4D'}">
             <title>${p.val} млн VC$</title>
           </circle>`
         )
@@ -434,7 +452,19 @@ function buildSvgPriceChart(history) {
 }
 
 export function renderAnalyticsView() {
-  const selected = ANALYTICS_ITEMS.find((i) => i.id === state.selectedAnalyticsId) || ANALYTICS_ITEMS[0];
+  const aq = (state.analyticsQuery || '').trim().toLowerCase();
+  const filteredRows = ANALYTICS_ITEMS.filter((item) => {
+    if (state.analyticsCategory !== 'all' && item.category !== state.analyticsCategory) return false;
+    if (aq && !item.name.toLowerCase().includes(aq)) return false;
+    return true;
+  });
+
+  const selected =
+    filteredRows.find((i) => i.id === state.selectedAnalyticsId) ||
+    filteredRows[0] ||
+    ANALYTICS_ITEMS[0];
+
+  const selectedAvgSA = selected.avgVC * state.vcRate;
   const { buyPriceVC, sellPriceVC, commissionPct, rate } = state.calc;
   const commissionVC = Math.round((sellPriceVC * commissionPct) / 100);
   const netProfitVC = sellPriceVC - buyPriceVC - commissionVC;
@@ -444,7 +474,7 @@ export function renderAnalyticsView() {
   return `
     <div class="page-head">
       <div>
-        <h1>Аналитика цен</h1>
+        <h1>Аналитика цен Arizona RP (Vice City)</h1>
       </div>
       <button class="btn btn-secondary" data-action="nav" data-view="catalog">В каталог</button>
     </div>
@@ -454,7 +484,7 @@ export function renderAnalyticsView() {
         <div class="panel-header">
           <div>
             <div class="panel-title">${escapeHtml(selected.name)}</div>
-            <div style="font-size:12.5px;color:var(--text-secondary)">Динамика средней цены за 30 дней (млн VC$)</div>
+            <div style="font-size:12.5px;color:var(--text-secondary)">Средняя цена Vice City за 30 дней (курс 1 VC$ = ${state.vcRate} SA$)</div>
           </div>
           <span class="delta-pill ${selected.change7d >= 0 ? 'delta-good' : 'delta-high'}">
             ${selected.change7d >= 0 ? '+' : ''}${selected.change7d}% за 7д
@@ -468,7 +498,7 @@ export function renderAnalyticsView() {
           </div>
           <div class="mini-stat">
             <div class="mini-stat-label">Средняя SA$</div>
-            <div class="mini-stat-value tabular">${formatCompactNumber(selected.avgSA)} SA$</div>
+            <div class="mini-stat-value tabular">${formatCompactNumber(selectedAvgSA)} SA$</div>
           </div>
           <div class="mini-stat">
             <div class="mini-stat-label">Сделок / 24ч</div>
@@ -539,13 +569,32 @@ export function renderAnalyticsView() {
 
     <div class="panel">
       <div class="panel-header">
-        <div class="panel-title">Топ ликвидных позиций (кликните для графика)</div>
+        <div class="panel-title">Справочник цен Arizona RP (${filteredRows.length})</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input
+            type="text"
+            id="analytics-search-input"
+            class="field-input"
+            style="width:240px"
+            placeholder="Поиск по названию (кирка, ADD, шар)..."
+            value="${escapeHtml(state.analyticsQuery)}"
+            autocomplete="off"
+          />
+          <select id="analytics-cat-select" class="sort-select">
+            <option value="all" ${state.analyticsCategory === 'all' ? 'selected' : ''}>Все категории</option>
+            <option value="accessories" ${state.analyticsCategory === 'accessories' ? 'selected' : ''}>Аксессуары ЦР</option>
+            <option value="vehicles" ${state.analyticsCategory === 'vehicles' ? 'selected' : ''}>Автобазар</option>
+            <option value="skins" ${state.analyticsCategory === 'skins' ? 'selected' : ''}>Скины</option>
+            <option value="resources" ${state.analyticsCategory === 'resources' ? 'selected' : ''}>Ресурсы и VIP</option>
+            <option value="guards" ${state.analyticsCategory === 'guards' ? 'selected' : ''}>Охранники</option>
+          </select>
+        </div>
       </div>
       <div class="data-table-wrap">
         <table class="data-table tabular">
           <thead>
             <tr>
-              <th>Позиция</th>
+              <th>Предмет</th>
               <th>Средняя VC$</th>
               <th>Средняя SA$</th>
               <th>Коридор цен (VC$)</th>
@@ -555,18 +604,24 @@ export function renderAnalyticsView() {
             </tr>
           </thead>
           <tbody>
-            ${ANALYTICS_ITEMS.map(
-              (row) => `
-              <tr class="${row.id === selected.id ? 'active-row' : ''}" data-action="select-analytics" data-id="${row.id}">
-                <td><strong>${escapeHtml(row.name)}</strong></td>
-                <td style="color:var(--accent-gold);font-weight:700">${formatCompactNumber(row.avgVC)} VC$</td>
-                <td>${formatCompactNumber(row.avgSA)} SA$</td>
-                <td style="color:var(--text-secondary)">${formatCompactNumber(row.minVC)} — ${formatCompactNumber(row.maxVC)}</td>
-                <td class="${row.change7d >= 0 ? 'trend-up' : 'trend-down'}">${row.change7d >= 0 ? '+' : ''}${row.change7d}%</td>
-                <td>${row.volume24h}</td>
-                <td>${row.liquidity}</td>
-              </tr>`
-            ).join('')}
+            ${
+              filteredRows.length
+                ? filteredRows
+                    .map(
+                      (row) => `
+                      <tr class="${row.id === selected.id ? 'active-row' : ''}" data-action="select-analytics" data-id="${row.id}">
+                        <td><strong>${escapeHtml(row.name)}</strong></td>
+                        <td style="color:var(--accent-gold);font-weight:700">${formatCompactNumber(row.avgVC)} VC$</td>
+                        <td>${formatCompactNumber(row.avgVC * state.vcRate)} SA$</td>
+                        <td style="color:var(--text-secondary)">${formatCompactNumber(row.minVC)} — ${formatCompactNumber(row.maxVC)}</td>
+                        <td class="${row.change7d >= 0 ? 'trend-up' : 'trend-down'}">${row.change7d >= 0 ? '+' : ''}${row.change7d}%</td>
+                        <td>${row.volume24h}</td>
+                        <td>${row.liquidity}</td>
+                      </tr>`
+                    )
+                    .join('')
+                : '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:24px">Ничего не найдено по этому названию</td></tr>'
+            }
           </tbody>
         </table>
       </div>
@@ -776,7 +831,7 @@ export function renderMyListingsView() {
             ${state.subscription ? `<span class="badge ${state.subscription.tier === 'vip_plus' ? 'badge-vip-plus' : state.subscription.tier === 'vip_pro' ? 'badge-vip-pro' : 'badge-vip'}">${getTierBadgeLabel(state.subscription.tier)}</span>` : '<span class="tag-chip">Базовый</span>'}
           </div>
           <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">
-            ${escapeHtml(srv.name)} · ${escapeHtml(state.user.tg)} · ★ ${state.user.rating}
+            ${escapeHtml(srv.name)} · ${escapeHtml(state.user.tg)} · ${state.user.deals > 0 ? `★ ${state.user.rating} (${state.user.deals} сделок)` : '★ 0 (0 сделок)'}
           </div>
         </div>
       </div>
@@ -1311,11 +1366,11 @@ export function renderSellerModal(sellerId) {
       <div class="chart-stats-row" style="grid-template-columns:repeat(3,1fr)">
         <div class="mini-stat">
           <div class="mini-stat-label">Рейтинг</div>
-          <div class="mini-stat-value" style="color:var(--accent-gold)">★ ${seller.rating}</div>
+          <div class="mini-stat-value" style="color:var(--accent-gold)">★ ${seller.deals > 0 ? seller.rating : 0}</div>
         </div>
         <div class="mini-stat">
-          <div class="mini-stat-label">Сделок</div>
-          <div class="mini-stat-value">${seller.deals}</div>
+          <div class="mini-stat-label">Выполнено сделок</div>
+          <div class="mini-stat-value">${seller.deals || 0}</div>
         </div>
         <div class="mini-stat">
           <div class="mini-stat-label">На сайте с</div>
@@ -1323,7 +1378,7 @@ export function renderSellerModal(sellerId) {
         </div>
       </div>
 
-      <h3 style="font-size:14px;margin:14px 0 8px">Отзывы (${reviews.length})</h3>
+      <h3 style="font-size:14px;margin:14px 0 8px">Отзывы по выполненным заказам (${reviews.length})</h3>
       <div style="display:flex;flex-direction:column;gap:8px;max-height:190px;overflow-y:auto;margin-bottom:14px">
         ${
           reviews.length
@@ -1345,14 +1400,16 @@ export function renderSellerModal(sellerId) {
 
       <form id="seller-review-form" data-seller-id="${seller.id}" style="display:flex;flex-direction:column;gap:8px">
         <div style="display:flex;gap:8px">
-          <select id="review-rating" class="field-select" style="width:120px">
+          <select id="review-rating" class="field-select" style="width:130px">
             <option value="5">★★★★★ (5)</option>
             <option value="4">★★★★ (4)</option>
             <option value="3">★★★ (3)</option>
+            <option value="2">★★ (2)</option>
+            <option value="1">★ (1)</option>
           </select>
-          <input type="text" id="review-text" class="field-input" placeholder="Оставьте отзыв о сделке..." required />
+          <input type="text" id="review-text" class="field-input" placeholder="Отзыв после выполненной сделки..." required />
         </div>
-        <button type="submit" class="btn btn-primary btn-sm">Опубликовать отзыв</button>
+        <button type="submit" class="btn btn-primary btn-sm">Подтвердить сделку и оставить отзыв</button>
       </form>
     </div>
   `;
