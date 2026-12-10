@@ -19,11 +19,14 @@ from db import (
     cancel_auth_session,
     confirm_auth_session,
     get_auth_session,
+    get_or_create_wallet,
+    get_setting,
     get_user_by_tg_id,
     init_db,
     load_env_file,
     mark_payment_cancelled,
     mark_payment_paid,
+    set_setting,
     upsert_user,
 )
 
@@ -131,6 +134,21 @@ class TelegramBot:
             timeout=10,
         )
 
+    def send_stars_invoice(self, chat_id: int, title: str, description: str, pay_id: str, stars_amount: int):
+        return self.call(
+            "sendInvoice",
+            {
+                "chat_id": chat_id,
+                "title": title[:32],
+                "description": description[:255],
+                "payload": pay_id,
+                "provider_token": "",
+                "currency": "XTR",
+                "prices": [{"label": title[:32], "amount": int(stars_amount)}],
+            },
+            timeout=15,
+        )
+
     def answer_pre_checkout(self, pre_checkout_id: str, ok: bool = True, error_message: str = ""):
         payload = {"pre_checkout_query_id": pre_checkout_id, "ok": ok}
         if not ok and error_message:
@@ -164,12 +182,43 @@ def main_menu_keyboard():
     return {
         "inline_keyboard": [
             [{"text": "Открыть Arizona RP Market", "url": SITE_URL}],
+            [{"text": "Купить VIP / Пополнить баланс", "callback_data": "shop:open"}],
             [
                 {"text": "Мой профиль", "callback_data": "menu:profile"},
                 {"text": "Сменить сервер", "callback_data": "menu:server"},
             ],
         ]
     }
+
+
+SHOP_ITEMS = {
+    "vip": ("Тариф VIP (30 дней)", 199),
+    "vip_pro": ("Тариф VIP Pro (30 дней)", 449),
+    "vip_plus": ("Тариф VIP Plus (30 дней)", 899),
+    "topup": ("Пополнение AM-Баланса (+500 ₽)", 500),
+}
+
+
+def shop_items_keyboard():
+    return {
+        "inline_keyboard": [
+            [{"text": "VIP — 199 ₽ (111 ⭐)", "callback_data": "shop:item:vip"}],
+            [{"text": "VIP Pro — 449 ₽ (250 ⭐)", "callback_data": "shop:item:vip_pro"}],
+            [{"text": "VIP Plus — 899 ₽ (500 ⭐)", "callback_data": "shop:item:vip_plus"}],
+            [{"text": "Пополнить баланс — 500 ₽ (278 ⭐)", "callback_data": "shop:item:topup"}],
+        ]
+    }
+
+
+def shop_methods_keyboard(item_key: str):
+    rows = [
+        [{"text": "Оплатить в CryptoBot (СБП P2P / USDT / TON)", "callback_data": f"shop:pay:{item_key}:cryptobot"}],
+        [{"text": "Оплатить Telegram Stars (⭐)", "callback_data": f"shop:pay:{item_key}:stars"}],
+    ]
+    if get_setting("sbp_requisites", "") or os.environ.get("SBP_REQUISITES", "").strip():
+        rows.append([{"text": "Перевод на карту (СБП / Белкарт-Мир)", "callback_data": f"shop:pay:{item_key}:sbp_manual"}])
+    rows.append([{"text": "← Назад к тарифам", "callback_data": "shop:open"}])
+    return {"inline_keyboard": rows}
 
 
 def confirm_login_keyboard(code: str):
@@ -352,6 +401,43 @@ def handle_message(bot: TelegramBot, msg: dict):
         )
         return
 
+    # /buy — встроенный магазин VIP и пополнения баланса прямо в боте
+    if text in ("/buy", "/pay", "/vip"):
+        bot.send_message(
+            chat_id,
+            "<b>Магазин Arizona RP Market</b>\n\n"
+            "<blockquote>Выберите тариф VIP или пополнение баланса. Оплата доступна через CryptoBot (СБП P2P / крипта) и Telegram Stars (⭐).</blockquote>",
+            reply_markup=shop_items_keyboard(),
+        )
+        return
+
+    # /setcard <реквизиты> — привязка карты РБ (Белкарт-Мир) / СБП для прямых переводов
+    if text.startswith("/setcard"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or len(parts[1].strip()) < 5:
+            cur = get_setting("sbp_requisites", "не заданы")
+            bot.send_message(
+                chat_id,
+                f"<b>Настройка прямого приёма на карту (РБ / СБП)</b>\n\n"
+                f"Текущие реквизиты: <code>{cur}</code>\n\n"
+                f"Чтобы включить прямые переводы на вашу карту и получать кнопки подтверждения сюда, отправьте:\n"
+                f"<code>/setcard 9112 0000 0000 0000 (Белкарт-Мир / Беларусбанк)</code>",
+            )
+            return
+        req_text = parts[1].strip()
+        set_setting("admin_tg_id", str(tg_id))
+        set_setting("sbp_requisites", req_text)
+        bot.send_message(
+            chat_id,
+            f"<b>Реквизиты сохранены!</b>\n\n"
+            f"<blockquote>"
+            f"Реквизиты: <code>{req_text}</code>\n"
+            f"Администратор: <code>{tg_id}</code>"
+            f"</blockquote>\n\n"
+            f"Способ «Перевод на карту (СБП / Белкарт-Мир)» теперь активен на сайте и в боте. Все заявки будут приходить вам сюда с кнопкой подтверждения.",
+        )
+        return
+
     # /site
     if text == "/site":
         bot.send_message(
@@ -471,6 +557,104 @@ def handle_callback(bot: TelegramBot, cb: dict):
     tg_id = from_user.get("id")
     username = from_user.get("username") or ""
     first_name = from_user.get("first_name") or ""
+
+    if data == "shop:open":
+        bot.answer_callback(cb_id)
+        bot.send_message(
+            chat_id,
+            "<b>Магазин Arizona RP Market</b>\n\n"
+            "<blockquote>Выберите тариф VIP или пополнение баланса.</blockquote>",
+            reply_markup=shop_items_keyboard(),
+        )
+        return
+
+    if data.startswith("shop:item:"):
+        item_key = data.split(":", 2)[2]
+        item = SHOP_ITEMS.get(item_key)
+        bot.answer_callback(cb_id)
+        if not item:
+            return
+        title, amount = item
+        bot.send_message(
+            chat_id,
+            f"<b>{title}</b>\n\n"
+            f"<blockquote>Сумма: <b>{amount} ₽</b></blockquote>\n\n"
+            f"Выберите способ оплаты:",
+            reply_markup=shop_methods_keyboard(item_key),
+        )
+        return
+
+    if data.startswith("shop:pay:"):
+        _, _, item_key, provider = data.split(":", 3)
+        item = SHOP_ITEMS.get(item_key)
+        bot.answer_callback(cb_id)
+        if not item:
+            return
+        title, amount = item
+        user = get_user_by_tg_id(tg_id)
+        nick = user["rp_nick"] if user else (username or first_name or f"id{tg_id}")
+        import payments as pay_mod
+
+        if provider == "stars":
+            stars_qty = pay_mod.rub_to_stars(amount)
+            rec = pay_mod.create_payment_record(tg_id, nick, amount, "stars", item_key, f"XTR:{stars_qty}", "")
+            bot.send_stars_invoice(chat_id, title, f"Оплата {title} для {nick}", rec["id"], stars_qty)
+            return
+
+        rec, err = pay_mod.start_payment(tg_id, nick, amount, provider, item_key, SITE_URL)
+        if err or not rec:
+            bot.send_message(chat_id, f"Не удалось создать счёт: {err}")
+            return
+
+        if provider == "cryptobot" and rec.get("pay_url"):
+            bot.send_message(
+                chat_id,
+                f"<b>Счёт CryptoBot создан</b>\n\n"
+                f"<blockquote>"
+                f"Заказ: <code>{rec['id']}</code>\n"
+                f"Товар: <b>{title}</b>\n"
+                f"Сумма: <b>{amount} ₽</b>"
+                f"</blockquote>\n\n"
+                f"Нажмите «Оплатить в CryptoBot» (доступна крипта и СБП P2P), затем нажмите «Проверить оплату»:",
+                reply_markup={
+                    "inline_keyboard": [
+                        [{"text": "Оплатить в CryptoBot", "url": rec["pay_url"]}],
+                        [{"text": "Проверить оплату", "callback_data": f"shop:check:{rec['id']}"}],
+                    ]
+                },
+            )
+            return
+
+        if provider == "sbp_manual":
+            req_text = get_setting("sbp_requisites", "") or os.environ.get("SBP_REQUISITES", "")
+            bot.send_message(
+                chat_id,
+                f"<b>Заявка на перевод создана</b>\n\n"
+                f"<blockquote>"
+                f"Заказ: <code>{rec['id']}</code>\n"
+                f"Сумма: <b>{amount} ₽</b>\n"
+                f"Реквизиты: <code>{req_text}</code>"
+                f"</blockquote>\n\n"
+                f"Переведите указанную сумму с комментарием <code>{rec['id']}</code>. После проверки администратором баланс/VIP начислятся автоматически.",
+            )
+            return
+
+    if data.startswith("shop:check:"):
+        pay_id = data.split(":", 2)[2]
+        import payments as pay_mod
+
+        rec, wallet = pay_mod.sync_payment_status(pay_id)
+        if rec and rec["status"] == "paid":
+            bot.answer_callback(cb_id, "Оплата подтверждена!")
+            bot.send_message(
+                chat_id,
+                f"<b>Оплата {rec['id']} прошла успешно!</b>\n"
+                f"Тариф/баланс уже активированы на сайте {SITE_URL}.",
+                reply_markup=main_menu_keyboard(),
+            )
+        else:
+            bot.answer_callback(cb_id, "Оплата ещё не поступила. Попробуйте через пару секунд.")
+        return
 
     if data == "menu:profile":
         user = get_user_by_tg_id(tg_id)
