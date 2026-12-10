@@ -131,6 +131,12 @@ class TelegramBot:
             timeout=10,
         )
 
+    def answer_pre_checkout(self, pre_checkout_id: str, ok: bool = True, error_message: str = ""):
+        payload = {"pre_checkout_query_id": pre_checkout_id, "ok": ok}
+        if not ok and error_message:
+            payload["error_message"] = error_message
+        return self.call("answerPreCheckoutQuery", payload, timeout=10)
+
 
 def server_keyboard():
     return {
@@ -219,12 +225,37 @@ def prompt_code_confirmation(bot: TelegramBot, chat_id: int, user: dict, code: s
     )
 
 
+def handle_pre_checkout(bot: TelegramBot, query: dict):
+    qid = query.get("id")
+    if qid:
+        bot.answer_pre_checkout(qid, ok=True)
+
+
 def handle_message(bot: TelegramBot, msg: dict):
     chat_id = msg["chat"]["id"]
     from_user = msg.get("from", {})
     tg_id = from_user.get("id")
     username = from_user.get("username") or ""
     first_name = from_user.get("first_name") or ""
+
+    # Handle Telegram Stars successful_payment
+    if msg.get("successful_payment"):
+        sp = msg["successful_payment"]
+        pay_id = sp.get("invoice_payload") or ""
+        ok, pay, _ = mark_payment_paid(pay_id)
+        if ok and pay:
+            bot.send_message(
+                chat_id,
+                f"<b>Оплата Telegram Stars подтверждена</b>\n\n"
+                f"<blockquote>"
+                f"Заказ: <code>{pay['id']}</code>\n"
+                f"Зачислено: <b>{pay['amount_rub']} ₽</b> ({sp.get('total_amount', 0)} ⭐)"
+                f"</blockquote>\n\n"
+                f"Вернитесь на сайт — баланс/VIP уже обновлены.",
+                reply_markup=main_menu_keyboard(),
+            )
+        return
+
     text = (msg.get("text") or "").strip()
     if not tg_id or not text:
         return
