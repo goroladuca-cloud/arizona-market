@@ -8,6 +8,7 @@ import {
   deleteSavedSearch,
   applySavedSearch,
   loginWithTelegram,
+  updateUserProfile,
   logoutUser,
   addListing,
   bumpListing,
@@ -192,6 +193,12 @@ function renderApp() {
 
 // ==================== GLOBAL CLICK DELEGATION ====================
 document.addEventListener('click', (e) => {
+  // Close custom server dropdown when clicking outside
+  if (state.serverMenuOpen && !e.target.closest('#server-dropdown')) {
+    state.serverMenuOpen = false;
+    notify();
+  }
+
   // Close modal when clicking backdrop directly
   if (e.target === modalRootEl) {
     closeModal();
@@ -202,6 +209,27 @@ document.addEventListener('click', (e) => {
   if (!target) return;
 
   const action = target.dataset.action;
+
+  if (action === 'toggle-server-menu') {
+    e.stopPropagation();
+    state.serverMenuOpen = !state.serverMenuOpen;
+    notify();
+    return;
+  }
+
+  if (action === 'pick-server') {
+    state.filters.serverId = target.dataset.server;
+    state.serverMenuOpen = false;
+    if (state.view !== 'catalog') state.view = 'catalog';
+    notify();
+    return;
+  }
+
+  if (action === 'set-profile-tab') {
+    state.profileTab = target.dataset.tab;
+    notify();
+    return;
+  }
 
   if (action === 'toggle-fav') {
     e.stopPropagation();
@@ -289,6 +317,12 @@ document.addEventListener('click', (e) => {
   }
 
   if (action === 'open-post-modal') {
+    if (!state.user) {
+      openModal({ type: 'auth' });
+      startTelegramAuthSession();
+      showToast('Войдите в аккаунт, чтобы подать объявление');
+      return;
+    }
     pendingPostImages = [];
     openModal({ type: 'post' });
     return;
@@ -396,15 +430,27 @@ document.addEventListener('click', (e) => {
 
   if (action === 'topup-wallet') {
     const amount = Number(target.dataset.amount) || 500;
-    topUpWallet(amount);
-    showToast(`Баланс пополнен на +${amount} ₽`, 'success');
+    const res = topUpWallet(amount);
+    if (res.needAuth) {
+      openModal({ type: 'auth' });
+      startTelegramAuthSession();
+      showToast(res.error);
+      return;
+    }
+    if (res.ok) showToast(`Баланс пополнен на +${amount} ₽`, 'success');
     return;
   }
 
   if (action === 'buy-vip') {
     const res = purchaseVipPlan(target.dataset.tier);
+    if (res.needAuth) {
+      openModal({ type: 'auth' });
+      startTelegramAuthSession();
+      showToast(res.error);
+      return;
+    }
     if (res.ok) {
-      showToast(`Тариф ${res.plan.name} успешно активирован!`, 'success');
+      showToast(`Тариф ${res.plan.name} активирован для аккаунта ${state.user.nick}!`, 'success');
     } else {
       showToast(res.error);
     }
@@ -413,6 +459,12 @@ document.addEventListener('click', (e) => {
 
   if (action === 'quick-boost') {
     const res = applyBoostToListing(target.dataset.id, target.dataset.boost);
+    if (res.needAuth) {
+      openModal({ type: 'auth' });
+      startTelegramAuthSession();
+      showToast(res.error);
+      return;
+    }
     if (res.ok) {
       showToast(`Услуга «${res.boost.name}» активирована (-${res.finalPrice} ₽)`, 'success');
     } else {
@@ -687,6 +739,17 @@ document.addEventListener('submit', (e) => {
     state.view = 'catalog';
     notify();
     showToast('Объявление опубликовано!', 'success');
+    return;
+  }
+
+  if (form.id === 'profile-settings-form') {
+    e.preventDefault();
+    updateUserProfile({
+      nick: document.getElementById('prof-nick').value,
+      serverId: document.getElementById('prof-server').value,
+      bio: document.getElementById('prof-bio').value,
+    });
+    showToast('Профиль обновлён', 'success');
     return;
   }
 
