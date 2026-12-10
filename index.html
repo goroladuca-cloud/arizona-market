@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arizona Market — Торговая площадка и аналитика цен Arizona Role Play</title>
+  <meta name="description" content="Современный маркетплейс для игроков Arizona RP: все 33 сервера и Vice City. Покупка, продажа, аренда аксессуаров, автобазар, дома, бизнесы и живая аналитика цен." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&family=Unbounded:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Sticky Header -->
+    <header class="topbar" id="topbar"></header>
+
+    <!-- Main Dynamic View -->
+    <main class="main-container" id="main-view"></main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Мобильная навигация"></nav>
+  </div>
+
+  <!-- Modal Layer -->
+  <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- Toast Container -->
+  <div id="toast-root" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
