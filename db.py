@@ -79,6 +79,25 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS listings (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'accessories',
+                deal_type TEXT NOT NULL DEFAULT 'sell',
+                server_id TEXT NOT NULL DEFAULT 'vc',
+                price_sa INTEGER NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'SA$',
+                description TEXT NOT NULL DEFAULT '',
+                seller_tg_id TEXT NOT NULL,
+                seller_nick TEXT NOT NULL,
+                seller_tg TEXT NOT NULL DEFAULT '',
+                image TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
         conn.commit()
 
 
@@ -324,6 +343,68 @@ def set_setting(key, value):
             (key, str(value)),
         )
         conn.commit()
+
+
+# ==================== SHARED LISTINGS (BOT <-> SITE) ====================
+
+def create_db_listing(title, category, deal_type, server_id, price_sa, currency, description, seller_tg_id, seller_nick, seller_tg, image=""):
+    init_db()
+    now = int(time.time())
+    lot_id = f"lot-{secrets.token_hex(4)}"
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO listings (id, title, category, deal_type, server_id, price_sa, currency, description, seller_tg_id, seller_nick, seller_tg, image, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (lot_id, title.strip(), category, deal_type, server_id, int(price_sa), currency, description.strip(), str(seller_tg_id), seller_nick, seller_tg, image or "", now),
+        )
+        conn.commit()
+    return get_db_listing(lot_id)
+
+
+def get_db_listing(lot_id):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM listings WHERE id = ?", (lot_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_db_listings(query="", limit=15):
+    init_db()
+    with get_conn() as conn:
+        if query and query.strip():
+            like = f"%{query.strip().lower()}%"
+            rows = conn.execute(
+                "SELECT * FROM listings WHERE lower(title) LIKE ? OR lower(description) LIKE ? ORDER BY created_at DESC LIMIT ?",
+                (like, like, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM listings ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def list_user_db_listings(seller_tg_id, limit=15):
+    init_db()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM listings WHERE seller_tg_id = ? ORDER BY created_at DESC LIMIT ?",
+            (str(seller_tg_id), limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def delete_db_listing(lot_id, seller_tg_id):
+    init_db()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM listings WHERE id = ? AND seller_tg_id = ?",
+            (lot_id, str(seller_tg_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def load_env_file():
