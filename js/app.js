@@ -19,6 +19,7 @@ import {
   topUpWallet,
   purchaseVipPlan,
   applyBoostToListing,
+  applyServerWalletSync,
   buildVrAdText,
   triggerAutoSendNow,
 } from './store.js';
@@ -35,6 +36,7 @@ import {
   renderListingModal,
   renderSellerModal,
   renderPostModal,
+  renderPaymentModal,
   renderAuthModal,
 } from './views.js';
 
@@ -44,10 +46,77 @@ const mobileNavEl = document.getElementById('mobile-nav');
 const modalRootEl = document.getElementById('modal-root');
 const toastRootEl = document.getElementById('toast-root');
 
-let currentModal = null; // { type: 'listing'|'seller'|'post'|'auth', id?: string }
+let currentModal = null; // { type: 'listing'|'seller'|'post'|'auth'|'payment', id?: string }
 let authSession = null;
 let authPollTimer = null;
+let paymentCtx = null;
+let paymentPollTimer = null;
 let pendingPostImages = [];
+
+function stopPaymentPolling() {
+  if (paymentPollTimer) {
+    clearInterval(paymentPollTimer);
+    paymentPollTimer = null;
+  }
+}
+
+async function openPaymentFlow(purpose = 'topup', amountRub = 500) {
+  if (!state.user) {
+    openModal({ type: 'auth' });
+    startTelegramAuthSession();
+    showToast('Войдите в аккаунт для оплаты');
+    return;
+  }
+  stopPaymentPolling();
+  paymentCtx = {
+    purpose,
+    amountRub: Number(amountRub) || 500,
+    provider: 'sandbox',
+    providers: null,
+    activePayment: null,
+  };
+  openModal({ type: 'payment' });
+  try {
+    const res = await fetch('/api/payments/providers');
+    if (res.ok) {
+      const providers = await res.json();
+      paymentCtx.providers = providers;
+      if (providers.yookassa?.configured) paymentCtx.provider = 'yookassa';
+      else if (providers.cryptobot?.configured) paymentCtx.provider = 'cryptobot';
+      else if (providers.sbp_manual?.configured) paymentCtx.provider = 'sbp_manual';
+      else paymentCtx.provider = 'sandbox';
+      if (currentModal?.type === 'payment') renderModal();
+    }
+  } catch {
+    // Offline fallback uses sandbox
+  }
+}
+
+function startPaymentPolling(payId) {
+  stopPaymentPolling();
+  paymentPollTimer = setInterval(async () => {
+    if (!paymentCtx?.activePayment || currentModal?.type !== 'payment') {
+      stopPaymentPolling();
+      return;
+    }
+    try {
+      const r = await fetch(`/api/payments/status?id=${encodeURIComponent(payId)}`);
+      if (!r.ok) return;
+      const data = await r.json();
+      if (data.payment) {
+        paymentCtx.activePayment = data.payment;
+        if (data.payment.status === 'paid') {
+          stopPaymentPolling();
+          applyServerWalletSync(data.wallet, data.payment);
+          showToast(`Оплата ${data.payment.amount_rub} ₽ успешно зачислена!`, 'success');
+        }
+        renderModal();
+      }
+    } catch {
+      // Ignore transient errors
+    }
+  }, 2500);
+}
 
 function stopAuthPolling() {
   if (authPollTimer) {
@@ -89,6 +158,7 @@ async function startTelegramAuthSession() {
       if (data.status === 'confirmed') {
         stopAuthPolling();
         loginWithTelegram({
+          tgId: data.tg_id,
           nick: data.rp_nick || 'Arizona_Player',
           tg: data.tg_username || '@telegram_user',
           serverId: data.server_id || '07',
@@ -121,6 +191,7 @@ function openModal(modal) {
 
 function closeModal() {
   stopAuthPolling();
+  stopPaymentPolling();
   currentModal = null;
   modalRootEl.classList.add('hidden');
   modalRootEl.innerHTML = '';
@@ -135,6 +206,7 @@ function renderModal() {
   if (currentModal.type === 'listing') html = renderListingModal(currentModal.id);
   else if (currentModal.type === 'seller') html = renderSellerModal(currentModal.id);
   else if (currentModal.type === 'post') html = renderPostModal();
+  else if (currentModal.type === 'payment') html = renderPaymentModal(paymentCtx);
   else if (currentModal.type === 'auth') html = renderAuthModal(authSession);
 
   modalRootEl.innerHTML = html;
@@ -447,6 +519,78 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'open-payment-modal') {
+    openPaymentFlow(target.dataset.purpose || 'topup', Number(target.dataset.amount) || 500);
+    return;
+  }
+
+  if (action === 'set-pay-amount') {
+    if (paymentCtx) {
+      paymentCtx.amountRub = Number(target.dataset.amount) || 500;
+      renderModal();
+    }
+    return;
+  }
+
+  if (action === 'select-pay-provider') {
+    if (paymentCtx) {
+      paymentCtx.provider = target.dataset.provider;
+      renderModal();
+    }
+    return;
+  }
+
+  if (action === 'confirm-sandbox-pay') {
+    const payId = target.dataset.id;
+    (async () => {
+      try {
+        const res = await fetch('/api/payments/confirm-sandbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: payId }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          paymentCtx.activePayment = data.payment;
+          stopPaymentPolling();
+          applyServerWalletSync(data.wallet, data.payment);
+          renderModal();
+          showToast(`Оплата ${data.payment.amount_rub} ₽ подтверждена!`, 'success');
+          return;
+        }
+      } catch {
+        // Offline static fallback
+      }
+      if (paymentCtx?.activePayment) {
+        paymentCtx.activePayment.status = 'paid';
+        topUpWallet(paymentCtx.activePayment.amount_rub);
+        renderModal();
+        showToast(`Оплата ${paymentCtx.activePayment.amount_rub} ₽ подтверждена!`, 'success');
+      }
+    })();
+    return;
+  }
+
+  if (action === 'check-payment-now') {
+    const payId = target.dataset.id;
+    fetch(`/api/payments/status?id=${encodeURIComponent(payId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data?.payment) return;
+        paymentCtx.activePayment = data.payment;
+        if (data.payment.status === 'paid') {
+          stopPaymentPolling();
+          applyServerWalletSync(data.wallet, data.payment);
+          showToast('Оплата подтверждена!', 'success');
+        } else {
+          showToast('Оплата ещё не поступила');
+        }
+        renderModal();
+      })
+      .catch(() => showToast('Не удалось проверить статус'));
+    return;
+  }
+
   if (action === 'buy-vip') {
     const res = purchaseVipPlan(target.dataset.tier);
     if (res.needAuth) {
@@ -458,7 +602,10 @@ document.addEventListener('click', (e) => {
     if (res.ok) {
       showToast(`Тариф ${res.plan.name} активирован для аккаунта ${state.user.nick}!`, 'success');
     } else {
-      showToast(res.error);
+      // Insufficient balance -> open checkout modal directly for this VIP plan!
+      const tierPrices = { vip: 199, vip_pro: 449, vip_plus: 899 };
+      openPaymentFlow(target.dataset.tier, tierPrices[target.dataset.tier] || 449);
+      showToast('Недостаточно на балансе — оплатите тариф напрямую');
     }
     return;
   }
@@ -531,6 +678,8 @@ document.addEventListener('input', (e) => {
   } else if (id === 'calc-sell') {
     state.calc.sellPriceVC = Number(e.target.value) || 0;
     notify();
+  } else if (id === 'pay-amount-input') {
+    if (paymentCtx) paymentCtx.amountRub = Number(e.target.value) || 0;
   } else if (id === 'calc-rate') {
     state.calc.rate = Number(e.target.value) || 105;
     notify();
@@ -751,6 +900,52 @@ document.addEventListener('submit', (e) => {
     state.view = 'catalog';
     notify();
     showToast('Объявление опубликовано!', 'success');
+    return;
+  }
+
+  if (form.id === 'payment-create-form') {
+    e.preventDefault();
+    if (!paymentCtx || !state.user) return;
+    const amountEl = document.getElementById('pay-amount-input');
+    const amountRub = amountEl ? Number(amountEl.value) : Number(paymentCtx.amountRub);
+    if (amountRub < 50) {
+      showToast('Минимальная сумма оплаты — 50 ₽');
+      return;
+    }
+    paymentCtx.amountRub = amountRub;
+    (async () => {
+      try {
+        const res = await fetch('/api/payments/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userTgId: state.user.tgId || state.user.tg,
+            userNick: state.user.nick,
+            amountRub,
+            provider: paymentCtx.provider,
+            purpose: paymentCtx.purpose,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || 'Ошибка создания платежа');
+          return;
+        }
+        paymentCtx.activePayment = data.payment;
+        renderModal();
+        startPaymentPolling(data.payment.id);
+      } catch {
+        // Static-host fallback
+        paymentCtx.activePayment = {
+          id: 'PAY-' + Math.floor(100000 + Math.random() * 900000),
+          amount_rub: amountRub,
+          provider: 'sandbox',
+          purpose: paymentCtx.purpose,
+          status: 'pending',
+        };
+        renderModal();
+      }
+    })();
     return;
   }
 
