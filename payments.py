@@ -62,7 +62,10 @@ def get_payment_providers_config():
 
 def _http_json(url, method="GET", payload=None, headers=None, timeout=15):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req_headers = {"Content-Type": "application/json"}
+    req_headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "ArizonaMarket/1.0 (+https://arizona-market.onrender.com)",
+    }
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
