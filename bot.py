@@ -22,6 +22,8 @@ from db import (
     get_user_by_tg_id,
     init_db,
     load_env_file,
+    mark_payment_cancelled,
+    mark_payment_paid,
     upsert_user,
 )
 
@@ -509,6 +511,26 @@ def handle_callback(bot: TelegramBot, cb: dict):
             )
         else:
             bot.send_message(chat_id, f"⚠️ {message}")
+        return
+
+    if data.startswith("pay_ok:"):
+        pay_id = data.split(":", 1)[1]
+        ok, pay, _ = mark_payment_paid(pay_id)
+        if ok and pay:
+            bot.answer_callback(cb_id, f"Оплата {pay_id} подтверждена!")
+            bot.send_message(
+                chat_id,
+                f"Оплата <code>{pay['id']}</code> на <b>{pay['amount_rub']} ₽</b> для <b>{pay['user_nick']}</b> подтверждена и зачислена.",
+            )
+        else:
+            bot.answer_callback(cb_id, "Заказ не найден.")
+        return
+
+    if data.startswith("pay_no:"):
+        pay_id = data.split(":", 1)[1]
+        mark_payment_cancelled(pay_id)
+        bot.answer_callback(cb_id, "Оплата отклонена.")
+        bot.send_message(chat_id, f"Заявка <code>{pay_id}</code> отклонена.")
         return
 
     if data.startswith("cancel:"):
