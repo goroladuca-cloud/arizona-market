@@ -51,7 +51,6 @@ SERVERS_MAP = {
 }
 
 SITE_URL = "https://arizona-market.onrender.com"
-MIRROR_URL = "https://arizona-market-mirror.onrender.com"
 DEFAULT_VC_RATE = 105
 
 PRICES_DB = [
@@ -331,10 +330,8 @@ def shop_methods_keyboard(item_key: str):
     rows = [
         [{"text": "Оплатить в CryptoBot (СБП P2P / USDT / TON)", "callback_data": f"shop:pay:{item_key}:cryptobot"}],
         [{"text": "Оплатить Telegram Stars (⭐)", "callback_data": f"shop:pay:{item_key}:stars"}],
+        [{"text": "← Назад к тарифам", "callback_data": "shop:open"}],
     ]
-    if get_setting("sbp_requisites", "") or os.environ.get("SBP_REQUISITES", "").strip():
-        rows.append([{"text": "Перевод на карту (СБП / Белкарт-Мир)", "callback_data": f"shop:pay:{item_key}:sbp_manual"}])
-    rows.append([{"text": "← Назад к тарифам", "callback_data": "shop:open"}])
     return {"inline_keyboard": rows}
 
 
@@ -590,40 +587,12 @@ def handle_message(bot: TelegramBot, msg: dict):
         )
         return
 
-    # /setcard <реквизиты> — привязка карты РБ (Белкарт-Мир) / СБП для прямых переводов
-    if text.startswith("/setcard"):
-        parts = text.split(maxsplit=1)
-        if len(parts) < 2 or len(parts[1].strip()) < 5:
-            cur = get_setting("sbp_requisites", "не заданы")
-            bot.send_message(
-                chat_id,
-                f"<b>Настройка прямого приёма на карту (РБ / СБП)</b>\n\n"
-                f"Текущие реквизиты: <code>{cur}</code>\n\n"
-                f"Чтобы включить прямые переводы на вашу карту и получать кнопки подтверждения сюда, отправьте:\n"
-                f"<code>/setcard 9112 0000 0000 0000 (Белкарт-Мир / Беларусбанк)</code>",
-            )
-            return
-        req_text = parts[1].strip()
-        set_setting("admin_tg_id", str(tg_id))
-        set_setting("sbp_requisites", req_text)
-        bot.send_message(
-            chat_id,
-            f"<b>Реквизиты сохранены!</b>\n\n"
-            f"<blockquote>"
-            f"Реквизиты: <code>{req_text}</code>\n"
-            f"Администратор: <code>{tg_id}</code>"
-            f"</blockquote>\n\n"
-            f"Способ «Перевод на карту (СБП / Белкарт-Мир)» теперь активен на сайте и в боте. Все заявки будут приходить вам сюда с кнопкой подтверждения.",
-        )
-        return
-
     # /site
     if text == "/site":
         bot.send_message(
             chat_id,
             f"<b>ARIZONA RP MARKET</b>\n\n"
-            f"Основной сайт: {SITE_URL}\n"
-            f"Зеркало: {MIRROR_URL}",
+            f"Сайт: {SITE_URL}",
             reply_markup={"inline_keyboard": [[{"text": "Открыть сайт", "url": SITE_URL}]]},
         )
         return
@@ -917,20 +886,6 @@ def handle_callback(bot: TelegramBot, cb: dict):
                         [{"text": "Проверить оплату", "callback_data": f"shop:check:{rec['id']}"}],
                     ]
                 },
-            )
-            return
-
-        if provider == "sbp_manual":
-            req_text = get_setting("sbp_requisites", "") or os.environ.get("SBP_REQUISITES", "")
-            bot.send_message(
-                chat_id,
-                f"<b>Заявка на перевод создана</b>\n\n"
-                f"<blockquote>"
-                f"Заказ: <code>{rec['id']}</code>\n"
-                f"Сумма: <b>{amount} ₽</b>\n"
-                f"Реквизиты: <code>{req_text}</code>"
-                f"</blockquote>\n\n"
-                f"Переведите указанную сумму с комментарием <code>{rec['id']}</code>. После проверки администратором баланс/VIP начислятся автоматически.",
             )
             return
 
