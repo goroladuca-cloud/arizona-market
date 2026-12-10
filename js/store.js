@@ -330,12 +330,13 @@ export function applySavedSearch(id) {
   notify();
 }
 
-export function loginWithTelegram({ nick, tg, serverId }) {
+export function loginWithTelegram({ nick, tg, serverId, tgId }) {
   const cleanNick = nick.trim() || 'Arizona_Player';
   const cleanTg = tg.trim().startsWith('@') ? tg.trim() : `@${tg.trim() || 'arizona_user'}`;
   const existing = state.sellers['user-me'];
   const userObj = {
     id: 'user-me',
+    tgId: tgId ? String(tgId) : existing?.tgId || cleanTg.replace('@', ''),
     nick: cleanNick,
     tg: cleanTg,
     serverId: serverId || '07',
@@ -520,6 +521,46 @@ export function getTierBadgeLabel(tierId) {
   if (tierId === 'vip_pro') return 'VIP PRO';
   if (tierId === 'vip') return 'VIP';
   return '';
+}
+
+export function applyServerWalletSync(wallet, payment) {
+  if (!wallet) return;
+  if (typeof wallet.balance_rub === 'number') {
+    state.walletBalance = wallet.balance_rub;
+  }
+  if (wallet.vip_tier) {
+    const plan = getVipPlan(wallet.vip_tier);
+    state.subscription = {
+      tier: wallet.vip_tier,
+      name: plan ? plan.name : wallet.vip_tier,
+      activeUntil: wallet.vip_until || '',
+    };
+    if (state.user) {
+      state.listings.forEach((l) => {
+        if (l.sellerId === state.user.id) {
+          l.vip = true;
+          l.vipTier = wallet.vip_tier;
+        }
+      });
+    }
+  }
+  if (payment && payment.status === 'paid') {
+    const exists = state.walletHistory.some((tx) => tx.id === payment.id);
+    if (!exists) {
+      const label =
+        payment.purpose === 'topup'
+          ? `Пополнение (${payment.provider})`
+          : `Оплата ${getTierBadgeLabel(payment.purpose)} (${payment.provider})`;
+      state.walletHistory.unshift({
+        id: payment.id,
+        title: label,
+        amount: payment.purpose === 'topup' ? `+${payment.amount_rub} ₽` : `${payment.amount_rub} ₽`,
+        tone: payment.purpose === 'topup' ? 'plus' : 'minus',
+        time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+      });
+    }
+  }
+  notify();
 }
 
 export function topUpWallet(amountRub) {
