@@ -1,5 +1,17 @@
 // View & Modal Renderers for Arizona Market
-import { SERVERS, CATEGORIES, DEAL_TYPES, ANALYTICS_ITEMS, VIP_PLANS, ONE_TIME_BOOSTS, AUTO_SEND_CHANNELS } from './data.js';
+import {
+  SERVERS,
+  CATEGORIES,
+  DEAL_TYPES,
+  ANALYTICS_ITEMS,
+  VIP_PLANS,
+  ONE_TIME_BOOSTS,
+  AUTO_SEND_CHANNELS,
+  SMART_CATEGORY_CHIPS,
+  SET90_SLOTS,
+  SET90_UPGRADES,
+  SET90_PATCHES,
+} from './data.js';
 import {
   state,
   getServerById,
@@ -192,7 +204,12 @@ export function renderListingCard(item) {
   const server = getServerById(item.serverId);
   const seller = getSeller(item.sellerId);
   const isFav = state.favorites.includes(item.id);
+  const isCompared = state.compareIds.includes(item.id);
   const altCurrency = state.currency === 'SA$' ? 'VC$' : 'SA$';
+  const paybackDays =
+    item.category === 'businesses' && item.dailyIncomeSA > 0
+      ? Math.round(item.priceSA / item.dailyIncomeSA)
+      : 0;
 
   const tierClass =
     item.vipTier === 'vip_plus'
@@ -247,6 +264,7 @@ export function renderListingCard(item) {
         <h3 class="card-title">${escapeHtml(item.title)}</h3>
 
         <div class="card-tags">
+          ${paybackDays > 0 ? `<span class="delta-pill delta-good">Окупаемость ~${paybackDays} дн.</span>` : ''}
           ${(item.tags || []).slice(0, 4).map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join('')}
         </div>
 
@@ -256,8 +274,18 @@ export function renderListingCard(item) {
             <span class="seller-nick">${escapeHtml(seller.nick)}</span>
             ${seller.verified ? `<span style="color:#38BDF8;display:inline-flex" title="Проверенный продавец">${icon('verified', 13)}</span>` : ''}
           </div>
-          <div class="rating-chip tabular" title="Рейтинг и выполненные сделки">
-            ${icon('star', 12)} ${seller.deals > 0 ? `${seller.rating} (${seller.deals})` : '0'}
+          <div style="display:flex;align-items:center;gap:8px">
+            <button
+              type="button"
+              class="tag-chip"
+              style="cursor:pointer;${isCompared ? 'border-color:var(--accent-primary);color:#fff;background:var(--accent-primary-soft)' : ''}"
+              data-action="toggle-compare"
+              data-id="${item.id}"
+              title="Добавить в сравнение (до 3 лотов)"
+            >${isCompared ? 'В сравнении' : 'Сравнить'}</button>
+            <div class="rating-chip tabular" title="Рейтинг и выполненные сделки">
+              ${icon('star', 12)} ${seller.deals > 0 ? `${seller.rating} (${seller.deals})` : '0'}
+            </div>
           </div>
         </div>
       </div>
@@ -353,6 +381,25 @@ export function renderCatalogView() {
           <input type="checkbox" id="filter-verified-only" ${state.filters.verifiedOnly ? 'checked' : ''} />
         </label>
 
+        ${
+          SMART_CATEGORY_CHIPS[state.filters.category]
+            ? `
+            <div class="filter-group">
+              <label class="filter-label">Умные фильтры (${escapeHtml(activeCat.name)})</label>
+              <div class="smart-chips-wrap">
+                ${SMART_CATEGORY_CHIPS[state.filters.category]
+                  .map(
+                    (chip) => `
+                    <button type="button" class="smart-chip ${state.filters.smartTags.includes(chip) ? 'active' : ''}" data-action="toggle-smart-tag" data-tag="${escapeHtml(chip)}">
+                      ${escapeHtml(chip)}
+                    </button>`
+                  )
+                  .join('')}
+              </div>
+            </div>`
+            : ''
+        }
+
         <div class="sidebar-divider"></div>
 
         <button class="btn btn-gold" data-action="save-search">
@@ -369,6 +416,9 @@ export function renderCatalogView() {
           </div>
 
           <div class="toolbar-controls">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-buy-request">
+              Заявка на скупку
+            </button>
             <select id="catalog-sort-select" class="sort-select" aria-label="Сортировка">
               <option value="newest" ${state.filters.sort === 'newest' ? 'selected' : ''}>Сначала свежие</option>
               <option value="cheapest" ${state.filters.sort === 'cheapest' ? 'selected' : ''}>Сначала дешевле</option>
@@ -389,6 +439,18 @@ export function renderCatalogView() {
                    ${state.listings.length ? '<button class="btn btn-secondary" data-action="reset-filters">Сбросить фильтры</button>' : ''}
                  </div>
                </div>`
+        }
+        ${
+          state.compareIds.length
+            ? `
+            <div class="compare-bar">
+              <span style="font-size:13px;font-weight:600">К сравнению: ${state.compareIds.length} / 3</span>
+              <div style="display:flex;gap:8px">
+                <button type="button" class="btn btn-primary btn-sm" data-action="open-compare-modal">Сравнить</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="clear-compare">Очистить</button>
+              </div>
+            </div>`
+            : ''
         }
       </section>
     </div>
@@ -478,11 +540,23 @@ export function renderAnalyticsView() {
   return `
     <div class="page-head">
       <div>
-        <h1>Аналитика цен Arizona RP (Vice City)</h1>
+        <h1>Цены и инструменты Arizona RP</h1>
       </div>
       <button class="btn btn-secondary" data-action="nav" data-view="catalog">В каталог</button>
     </div>
 
+    <div class="profile-tabs" role="tablist">
+      <button class="profile-tab ${state.analyticsTab === 'prices' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="prices">Цены Vice City</button>
+      <button class="profile-tab ${state.analyticsTab === 'set90' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="set90">Конструктор сета -90</button>
+      <button class="profile-tab ${state.analyticsTab === 'vc_arb' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="vc_arb">Перенос через VC</button>
+    </div>
+
+    ${
+      state.analyticsTab === 'set90'
+        ? renderSet90Builder()
+        : state.analyticsTab === 'vc_arb'
+          ? renderVcArbitrageCalc()
+          : `
     <div class="analytics-grid">
       <div class="panel">
         <div class="panel-header">
@@ -628,6 +702,183 @@ export function renderAnalyticsView() {
             }
           </tbody>
         </table>
+      </div>
+    </div>
+    `
+    }
+  `;
+}
+
+function renderSet90Builder() {
+  let totalVC = 0;
+  let totalDef = 0;
+  let totalDmg = 0;
+  let totalCrit = 0;
+  let totalStun = 0;
+
+  const slotCards = SET90_SLOTS.map((slotDef) => {
+    const sel = state.set90[slotDef.slot] || { itemId: 'none', upgrade: 0, patch: 'none' };
+    const item = slotDef.items.find((i) => i.id === sel.itemId) || slotDef.items[0];
+    const upg = SET90_UPGRADES.find((u) => u.id === Number(sel.upgrade)) || SET90_UPGRADES[0];
+    const patch = SET90_PATCHES.find((p) => p.id === sel.patch) || SET90_PATCHES[0];
+
+    if (item.id !== 'none') {
+      const slotVC = Math.round(item.priceVC * upg.mult) + patch.priceVC;
+      totalVC += slotVC;
+      totalDef += item.def + upg.defBonus + patch.def;
+      totalDmg += item.dmg + upg.dmgBonus + patch.dmg;
+      totalCrit += item.crit + patch.crit;
+      totalStun += item.stun + patch.stun;
+    }
+
+    return `
+      <div class="set90-slot-card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong style="font-size:13.5px">${escapeHtml(slotDef.label)}</strong>
+          <span class="tabular" style="font-size:12px;color:var(--accent-gold)">
+            ${item.id !== 'none' ? formatCompactNumber(Math.round(item.priceVC * upg.mult) + patch.priceVC) + ' VC$' : '—'}
+          </span>
+        </div>
+        <select class="field-select set90-item-select" data-slot="${slotDef.slot}">
+          ${slotDef.items.map((it) => `<option value="${it.id}" ${it.id === item.id ? 'selected' : ''}>${escapeHtml(it.name)}</option>`).join('')}
+        </select>
+        <div class="form-grid-2">
+          <select class="field-select set90-upg-select" data-slot="${slotDef.slot}">
+            ${SET90_UPGRADES.map((u) => `<option value="${u.id}" ${u.id === upg.id ? 'selected' : ''}>Заточка ${u.label}</option>`).join('')}
+          </select>
+          <select class="field-select set90-patch-select" data-slot="${slotDef.slot}">
+            ${SET90_PATCHES.map((p) => `<option value="${p.id}" ${p.id === patch.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const cappedDef = Math.min(90, totalDef);
+  const totalSA = totalVC * state.vcRate;
+
+  return `
+    <div class="chart-stats-row" style="margin-bottom:16px">
+      <div class="mini-stat">
+        <div class="mini-stat-label">Защита (кап -90%)</div>
+        <div class="mini-stat-value tabular" style="color:${cappedDef >= 90 ? 'var(--accent-emerald)' : 'var(--text-primary)'}">-${cappedDef}% ${totalDef > 90 ? `(${totalDef}%)` : ''}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Урон / Крит / Оглуш.</div>
+        <div class="mini-stat-value tabular">+${totalDmg} / +${totalCrit}% / +${totalStun}%</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Итого в VC$</div>
+        <div class="mini-stat-value tabular" style="color:var(--accent-gold)">${formatCompactNumber(totalVC)} VC$</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Итого в SA$ (1:${state.vcRate})</div>
+        <div class="mini-stat-value tabular">${formatCompactNumber(totalSA)} SA$</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Сборка 8 слотов Arizona RP</div>
+        <button type="button" class="btn btn-primary btn-sm" data-action="search-set-parts">Найти детали в каталоге</button>
+      </div>
+      <div class="set90-grid">${slotCards}</div>
+    </div>
+  `;
+}
+
+function renderVcArbitrageCalc() {
+  const a = state.vcArb;
+  const buySrv = getServerById(a.buyServerId);
+  const sellSrv = getServerById(a.sellServerId);
+  const buyRate = buySrv.vcRate || 105;
+  const sellRate = sellSrv.vcRate || 105;
+
+  const costInVC = buyRate > 0 ? Math.round(a.buyPriceSA / buyRate) : 0;
+  const grossSellVC = sellRate > 0 ? Math.round(a.sellPriceSA / sellRate) : 0;
+  const feeVC = Math.round((grossSellVC * a.commPct) / 100);
+  const netProfitVC = grossSellVC - costInVC - feeVC;
+  const netProfitSA = netProfitVC * sellRate;
+  const roi = costInVC > 0 ? ((netProfitVC / costInVC) * 100).toFixed(1) : '0.0';
+
+  const srvOpts = (selId) =>
+    SERVERS.filter((s) => s.id !== 'all')
+      .map((s) => `<option value="${s.id}" ${s.id === selId ? 'selected' : ''}>${escapeHtml(s.name)} (курс ${s.vcRate})</option>`)
+      .join('');
+
+  return `
+    <div class="analytics-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Калькулятор перелёта и переноса через Vice City</div>
+        </div>
+        <div class="calc-form">
+          <div class="form-grid-2">
+            <div class="filter-group">
+              <label class="filter-label">Сервер покупки</label>
+              <select id="arb-buy-srv" class="field-select">${srvOpts(a.buyServerId)}</select>
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Сервер продажи</label>
+              <select id="arb-sell-srv" class="field-select">${srvOpts(a.sellServerId)}</select>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="filter-group">
+              <label class="filter-label">Цена покупки (SA$)</label>
+              <input type="number" id="arb-buy-sa" class="field-input tabular" value="${a.buyPriceSA}" step="10000000" />
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Ожидаемая продажа (SA$)</label>
+              <input type="number" id="arb-sell-sa" class="field-input tabular" value="${a.sellPriceSA}" step="10000000" />
+            </div>
+          </div>
+          <div class="filter-group">
+            <label class="filter-label">Комиссия при продаже (%)</label>
+            <select id="arb-comm" class="field-select">
+              <option value="1" ${a.commPct === 1 ? 'selected' : ''}>1% (ADD VIP + улучшение)</option>
+              <option value="2" ${a.commPct === 2 ? 'selected' : ''}>2% (ADD VIP)</option>
+              <option value="4" ${a.commPct === 4 ? 'selected' : ''}>4% (Обычная лавка)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Итог переноса</div>
+          <span class="delta-pill ${netProfitVC > 0 ? 'delta-good' : 'delta-high'}">${netProfitVC > 0 ? 'Выгодно' : 'В минус'}</span>
+        </div>
+        <div class="calc-result tabular">
+          <div class="calc-row">
+            <span>Курс покупки (${escapeHtml(buySrv.short)}):</span>
+            <strong>1 VC$ = ${buyRate} SA$</strong>
+          </div>
+          <div class="calc-row">
+            <span>Курс продажи (${escapeHtml(sellSrv.short)}):</span>
+            <strong>1 VC$ = ${sellRate} SA$</strong>
+          </div>
+          <div class="calc-row">
+            <span>Себестоимость в VC$:</span>
+            <span>${formatCompactNumber(costInVC)} VC$</span>
+          </div>
+          <div class="calc-row">
+            <span>Комиссия сделки:</span>
+            <span>-${formatCompactNumber(feeVC)} VC$</span>
+          </div>
+          <div class="calc-row">
+            <span>ROI переноса:</span>
+            <span>${roi}%</span>
+          </div>
+          <div class="calc-row ${netProfitVC >= 0 ? 'profit' : 'loss'}">
+            <span>Чистая прибыль (VC$):</span>
+            <span>${netProfitVC >= 0 ? '+' : ''}${formatCompactNumber(netProfitVC)} VC$</span>
+          </div>
+          <div class="calc-row">
+            <span>Чистая прибыль (${escapeHtml(sellSrv.short)} SA$):</span>
+            <strong style="color:var(--text-primary)">${netProfitSA >= 0 ? '+' : ''}${formatCompactNumber(netProfitSA)} SA$</strong>
+          </div>
+        </div>
       </div>
     </div>
   `;
@@ -900,6 +1151,7 @@ export function renderMyListingsView() {
                     </div>
                     <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">
                       <button class="btn btn-gold btn-sm" data-action="bump-listing" data-id="${lot.id}">${icon('rocket', 14)}<span>Поднять</span></button>
+                      <button class="btn btn-secondary btn-sm" data-action="publish-lot-channel" data-id="${lot.id}">${icon('telegram', 14)}<span>В канал ТГ</span></button>
                       <button class="btn btn-secondary btn-sm" data-action="open-listing" data-id="${lot.id}">Открыть</button>
                       <button class="btn btn-danger btn-sm" data-action="delete-listing" data-id="${lot.id}">${icon('trash', 14)}<span>Снять</span></button>
                     </div>
@@ -1497,7 +1749,54 @@ export function renderSellerModal(sellerId) {
   `;
 }
 
-export function renderPostModal() {
+export function renderCompareModal() {
+  const lots = state.compareIds
+    .map((id) => state.listings.find((l) => l.id === id))
+    .filter(Boolean);
+
+  return `
+    <div class="modal-card">
+      <button class="modal-close" data-action="close-modal" aria-label="Закрыть">${icon('close', 18)}</button>
+      <h2 style="font-family:var(--font-display);font-size:18px;padding-right:40px">Сравнение лотов (${lots.length})</h2>
+
+      ${
+        lots.length
+          ? `<div class="compare-grid">
+              ${lots
+                .map((lot) => {
+                  const srv = getServerById(lot.serverId);
+                  const payback =
+                    lot.category === 'businesses' && lot.dailyIncomeSA > 0
+                      ? `${Math.round(lot.priceSA / lot.dailyIncomeSA)} дн.`
+                      : '—';
+                  return `
+                    <div class="compare-col">
+                      <div style="aspect-ratio:16/9;border-radius:8px;overflow:hidden">${renderListingMedia(lot)}</div>
+                      <strong style="font-size:14px">${escapeHtml(lot.title)}</strong>
+                      <div class="tabular" style="font-size:16px;font-weight:800;color:var(--accent-gold)">${formatPrice(lot.priceSA)}</div>
+                      <div style="font-size:12px;color:var(--text-secondary)">Сервер: ${escapeHtml(srv.name)}</div>
+                      <div style="font-size:12px;color:var(--text-secondary)">Сделка: ${getDealTypeLabel(lot.dealType)}</div>
+                      <div style="font-size:12px;color:var(--text-secondary)">Vice City: ${lot.vcAvailable ? 'Да' : 'Нет'}</div>
+                      ${
+                        lot.category === 'businesses'
+                          ? `<div style="font-size:12px;color:var(--accent-emerald);font-weight:700">Окупаемость: ${payback}</div>`
+                          : ''
+                      }
+                      ${Object.entries(lot.specs || {})
+                        .map(([k, v]) => `<div style="font-size:12px;color:var(--text-secondary)">${escapeHtml(k)}: <strong style="color:var(--text-primary)">${escapeHtml(v)}</strong></div>`)
+                        .join('')}
+                      <button type="button" class="btn btn-secondary btn-sm" style="margin-top:auto" data-action="open-listing" data-id="${lot.id}">Открыть</button>
+                    </div>`;
+                })
+                .join('')}
+            </div>`
+          : '<p style="margin-top:12px;color:var(--text-secondary)">Выберите до 3 лотов в каталоге.</p>'
+      }
+    </div>
+  `;
+}
+
+export function renderPostModal(defaultDealType = 'sell') {
   const serverOpts = SERVERS.filter((s) => s.id !== 'all')
     .map((s) => `<option value="${s.id}" ${s.id === (state.user?.serverId || 'vc') ? 'selected' : ''}>${escapeHtml(s.name)}</option>`)
     .join('');
@@ -1506,10 +1805,12 @@ export function renderPostModal() {
     .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
     .join('');
 
+  const isBuy = defaultDealType === 'buy';
+
   return `
     <div class="modal-card">
       <button class="modal-close" data-action="close-modal" aria-label="Закрыть">${icon('close', 18)}</button>
-      <h2 style="font-family:var(--font-display);font-size:18px;margin-bottom:16px">Подать объявление на Arizona Market</h2>
+      <h2 style="font-family:var(--font-display);font-size:18px;margin-bottom:16px;padding-right:40px">${isBuy ? 'Заявка на скупку (Хочу купить)' : 'Подать объявление'}</h2>
 
       <form id="post-listing-form" style="display:flex;flex-direction:column;gap:12px">
         <div class="filter-group">
@@ -1526,8 +1827,8 @@ export function renderPostModal() {
         </div>
 
         <div class="filter-group">
-          <label class="filter-label">Заголовок лота *</label>
-          <input type="text" id="post-title" class="field-input" placeholder="Магический шар #1 (+16 Дефф) или Brabus 700 TT2" required />
+          <label class="filter-label">${isBuy ? 'Что хотите купить? *' : 'Заголовок лота *'}</label>
+          <input type="text" id="post-title" class="field-input" placeholder="${isBuy ? 'Куплю Маг шар #3 +16 дефф или Brabus 700 TT2' : 'Магический шар #1 (+16 Дефф) или Brabus 700 TT2'}" required />
         </div>
 
         <div class="form-grid-2">
@@ -1538,10 +1839,10 @@ export function renderPostModal() {
           <div class="filter-group">
             <label class="filter-label">Тип сделки</label>
             <select id="post-deal" class="field-select">
-              <option value="sell">Продажа</option>
-              <option value="buy">Скупка</option>
-              <option value="rent">Аренда</option>
-              <option value="trade">Обмен</option>
+              <option value="sell" ${defaultDealType === 'sell' ? 'selected' : ''}>Продажа</option>
+              <option value="buy" ${defaultDealType === 'buy' ? 'selected' : ''}>Скупка (Хочу купить)</option>
+              <option value="rent" ${defaultDealType === 'rent' ? 'selected' : ''}>Аренда</option>
+              <option value="trade" ${defaultDealType === 'trade' ? 'selected' : ''}>Обмен</option>
             </select>
           </div>
         </div>
@@ -1552,7 +1853,7 @@ export function renderPostModal() {
             <select id="post-server" class="field-select">${serverOpts}</select>
           </div>
           <div class="filter-group">
-            <label class="filter-label">Цена и валюта *</label>
+            <label class="filter-label">${isBuy ? 'Ваш бюджет до *' : 'Цена и валюта *'}</label>
             <div style="display:flex;gap:8px">
               <input type="number" id="post-price" class="field-input tabular" placeholder="Например: 150000000" min="1" required />
               <select id="post-currency" class="field-select" style="width:92px">
@@ -1569,9 +1870,14 @@ export function renderPostModal() {
             <input type="text" id="post-spec1" class="field-input" placeholder="Например: +16 Дефф / ФТ+ ТТ2 / 15кк в день" />
           </div>
           <div class="filter-group">
-            <label class="filter-label">Теги (через запятую)</label>
-            <input type="text" id="post-tags" class="field-input" placeholder="Сет -90, Торг, Срочно" />
+            <label class="filter-label">Финка в сутки в SA$ (для расчёта окупаемости бизнеса)</label>
+            <input type="number" id="post-daily-income" class="field-input tabular" placeholder="Например: 15000000" min="0" />
           </div>
+        </div>
+
+        <div class="filter-group">
+          <label class="filter-label">Теги (через запятую)</label>
+          <input type="text" id="post-tags" class="field-input" placeholder="Сет -90, Торг, Срочно" />
         </div>
 
         <div class="filter-group">
@@ -1582,11 +1888,11 @@ export function renderPostModal() {
         <div class="form-grid-2">
           <label class="toggle-row">
             <span>Готов передать на Vice City</span>
-            <input type="checkbox" id="post-vc" checked />
+            <input type="checkbox" id="post-vc" ${state.user?.defaultVc !== false ? 'checked' : ''} />
           </label>
           <label class="toggle-row">
-            <span>Включить автоотправку в TG/Discord</span>
-            <input type="checkbox" id="post-autosend" ${state.subscription ? 'checked' : ''} />
+            <span>Опубликовать в канал @arizona_rp_market_news</span>
+            <input type="checkbox" id="post-to-channel" checked />
           </label>
         </div>
 
@@ -1597,7 +1903,7 @@ export function renderPostModal() {
 
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px">
           <button type="button" class="btn btn-ghost" data-action="close-modal">Отмена</button>
-          <button type="submit" class="btn btn-primary">Опубликовать объявление</button>
+          <button type="submit" class="btn btn-primary">${isBuy ? 'Разместить заявку' : 'Опубликовать объявление'}</button>
         </div>
       </form>
     </div>
