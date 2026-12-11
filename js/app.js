@@ -48,6 +48,8 @@ import {
   renderAntiscamView,
   renderScamReportModal,
   renderShopView,
+  renderOfferModal,
+  renderMonitoringView,
 } from './views.js';
 
 const topbarEl = document.getElementById('topbar');
@@ -69,6 +71,50 @@ window.addEventListener('beforeinstallprompt', (e) => {
   deferredInstallPrompt = e;
   state.pwaPromptReady = true;
 });
+
+async function loadServersMonitor() {
+  try {
+    const r = await fetch('/api/servers/status');
+    if (r.ok) {
+      state.serversMonitor = await r.json();
+      notify();
+    }
+  } catch { /* ignore */ }
+}
+
+async function loadUserOffers() {
+  if (!state.user?.tgId) return;
+  try {
+    const r = await fetch(`/api/offers?tg_id=${encodeURIComponent(state.user.tgId)}`);
+    if (r.ok) {
+      state.offers = await r.json();
+      notify();
+    }
+  } catch { /* ignore */ }
+}
+
+async function loadReferralAndSellerProfile() {
+  if (!state.user?.tgId) return;
+  try {
+    const [rRef, rSp] = await Promise.all([
+      fetch(`/api/referrals?tg_id=${encodeURIComponent(state.user.tgId)}`),
+      fetch(`/api/seller/profile?tg_id=${encodeURIComponent(state.user.tgId)}`),
+    ]);
+    if (rRef.ok) state.referralStats = await rRef.json();
+    if (rSp.ok) state.sellerProfile = await rSp.json();
+    // Apply pending referral from ?ref=
+    const pendingRef = localStorage.getItem('arz_ref');
+    if (pendingRef && pendingRef !== String(state.user.tgId)) {
+      fetch('/api/referrals/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ referredTgId: state.user.tgId, referrerTgId: pendingRef }),
+      }).catch(() => {});
+      localStorage.removeItem('arz_ref');
+    }
+    notify();
+  } catch { /* ignore */ }
+}
 
 async function loadAuctions() {
   try {
@@ -298,6 +344,7 @@ function renderModal() {
   else if (currentModal.type === 'create-auction') html = renderCreateAuctionModal();
   else if (currentModal.type === 'auction-bid') html = renderAuctionBidModal(currentModal.id);
   else if (currentModal.type === 'scam-report') html = renderScamReportModal();
+  else if (currentModal.type === 'offer') html = renderOfferModal(currentModal.id);
 
   modalRootEl.innerHTML = html;
   modalRootEl.classList.remove('hidden');
@@ -340,6 +387,9 @@ function renderApp() {
     case 'shop':
       mainEl.innerHTML = renderShopView();
       break;
+    case 'monitoring':
+      mainEl.innerHTML = renderMonitoringView();
+      break;
     default:
       mainEl.innerHTML = renderCatalogView();
   }
@@ -351,7 +401,7 @@ function renderApp() {
   if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
 
   // Restore focus for continuous typing inputs
-  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate', 'arb-buy-sa', 'arb-sell-sa'].includes(activeId)) {
+  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate', 'arb-buy-sa', 'arb-sell-sa', 'arb-buy-rate', 'arb-sell-rate', 'arb-flight-sa'].includes(activeId)) {
     const restored = document.getElementById(activeId);
     if (restored) {
       restored.focus();
@@ -398,7 +448,91 @@ document.addEventListener('click', (e) => {
 
   if (action === 'set-profile-tab') {
     state.profileTab = target.dataset.tab;
+    if (state.profileTab === 'offers') loadUserOffers();
+    if (state.profileTab === 'growth') loadReferralAndSellerProfile();
     notify();
+    return;
+  }
+
+  if (action === 'open-offer-modal') {
+    if (!state.user) {
+      openModal({ type: 'auth' });
+      showToast('Войдите через Telegram, чтобы предложить цену');
+      return;
+    }
+    openModal({ type: 'offer', id: target.dataset.id });
+    return;
+  }
+
+  if (action === 'set-offer-preset') {
+    const inp = document.getElementById('offer-price-input');
+    if (inp) inp.value = target.dataset.val || '';
+    return;
+  }
+
+  if (action === 'respond-offer') {
+    const offerId = target.dataset.id;
+    const decision = target.dataset.decision;
+    fetch('/api/offers/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offerId, decision }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.ok) {
+          showToast(decision === 'accepted' ? 'Предложение принято! Покупателю отправлено уведомление в ТГ' : 'Предложение отклонено', 'success');
+          loadUserOffers();
+        }
+      })
+      .catch(() => showToast('Ошибка сети'));
+    return;
+  }
+
+  if (action === 'refresh-monitoring') {
+    loadServersMonitor().then(() => showToast('Онлайн серверов обновлён', 'success'));
+    return;
+  }
+
+  if (action === 'jump-server-catalog') {
+    state.filters.serverId = target.dataset.server || 'all';
+    state.view = 'catalog';
+    notify();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+
+  if (action === 'copy-text') {
+    const txt = target.dataset.text || '';
+    navigator.clipboard?.writeText(txt).then(() => showToast('Скопировано в буфер обмена', 'success'));
+    return;
+  }
+
+  if (action === 'mark-deal-complete') {
+    if (!state.user?.tgId) return;
+    fetch('/api/seller/deal-complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tgId: state.user.tgId, delta: 1 }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.ok) {
+          state.sellerProfile = {
+            ...state.sellerProfile,
+            deals_count: d.profile.deals_count,
+            elite: d.profile.deals_count >= 100,
+          };
+          notify();
+          showToast(
+            d.justReached100
+              ? '🏆 100 сделок! Выдана роль Элитный продавец (100+) и открыт секретный Discord-канал!'
+              : `✅ Сделка засчитана (${d.profile.deals_count} / 100)`,
+            'success'
+          );
+        }
+      })
+      .catch(() => showToast('Ошибка сети'));
     return;
   }
 
@@ -416,6 +550,11 @@ document.addEventListener('click', (e) => {
     if (state.view === 'auctions') loadAuctions();
     else if (state.view === 'searches') loadSniperAlerts();
     else if (state.view === 'antiscam') loadAntiscamRecent();
+    else if (state.view === 'monitoring') loadServersMonitor();
+    else if (state.view === 'my-listings') {
+      loadUserOffers();
+      loadReferralAndSellerProfile();
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
@@ -996,6 +1135,15 @@ document.addEventListener('input', (e) => {
   } else if (id === 'arb-sell-sa') {
     state.vcArb.sellPriceSA = Number(e.target.value) || 0;
     notify();
+  } else if (id === 'arb-buy-rate') {
+    state.vcArb.customBuyRate = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'arb-sell-rate') {
+    state.vcArb.customSellRate = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'arb-flight-sa') {
+    state.vcArb.flightCostSA = Number(e.target.value) || 0;
+    notify();
   } else if (id === 'pay-amount-input') {
     if (paymentCtx) paymentCtx.amountRub = Number(e.target.value) || 0;
   } else if (id === 'calc-rate') {
@@ -1024,9 +1172,11 @@ document.addEventListener('change', (e) => {
     notify();
   } else if (id === 'arb-buy-srv') {
     state.vcArb.buyServerId = e.target.value;
+    state.vcArb.customBuyRate = 0;
     notify();
   } else if (id === 'arb-sell-srv') {
     state.vcArb.sellServerId = e.target.value;
+    state.vcArb.customSellRate = 0;
     notify();
   } else if (id === 'arb-comm') {
     state.vcArb.commPct = Number(e.target.value) || 2;
@@ -1192,8 +1342,87 @@ document.addEventListener('drop', (e) => {
 });
 
 // ==================== FORM SUBMISSIONS ====================
-document.addEventListener('submit', (e) => {
+document.addEventListener('submit', async (e) => {
   const form = e.target;
+
+  if (form.id === 'offer-price-form') {
+    e.preventDefault();
+    if (!state.user) {
+      openModal({ type: 'auth' });
+      return;
+    }
+    const listingId = form.dataset.listingId;
+    const item = state.listings.find((l) => l.id === listingId);
+    const offeredPrice = Number(document.getElementById('offer-price-input')?.value || 0);
+    const comment = (document.getElementById('offer-comment-input')?.value || '').trim();
+    if (!item || offeredPrice <= 0) {
+      showToast('Укажите корректную цену');
+      return;
+    }
+    try {
+      const r = await fetch('/api/offers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          listingId: item.id,
+          listingTitle: item.title,
+          sellerTgId: item.sellerTgId || item.sellerId || '',
+          sellerNick: item.sellerNick || 'Продавец',
+          buyerTgId: state.user.tgId || state.user.id,
+          buyerNick: state.user.nick,
+          buyerTg: state.user.tg || '',
+          offeredPrice,
+          currency: 'SA$',
+          comment,
+        }),
+      });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        closeModal();
+        showToast('🤝 Предложение отправлено продавцу в Telegram!', 'success');
+        loadUserOffers();
+      } else {
+        showToast(d.error || 'Не удалось отправить предложение');
+      }
+    } catch {
+      showToast('Ошибка сети');
+    }
+    return;
+  }
+
+  if (form.id === 'verify-seller-form') {
+    e.preventDefault();
+    if (!state.user?.tgId) return;
+    const fileInp = document.getElementById('verify-proof-file');
+    if (!fileInp?.files?.[0]) {
+      showToast('Прикрепите скриншот /stats + /time');
+      return;
+    }
+    try {
+      showToast('Загружаем скриншот верификации...');
+      const proofUrl = await uploadSingleFile(fileInp.files[0]);
+      const r = await fetch('/api/seller/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tgId: state.user.tgId,
+          nick: state.user.nick,
+          proofUrl,
+        }),
+      });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        state.sellerProfile.verify_status = 'pending';
+        notify();
+        showToast('🛡️ Заявка на верификацию отправлена модератору!', 'success');
+      } else {
+        showToast(d.error || 'Ошибка отправки заявки');
+      }
+    } catch (err) {
+      showToast(err.message || 'Не удалось загрузить файл');
+    }
+    return;
+  }
 
   if (form.id === 'chat-send-form') {
     e.preventDefault();
@@ -1583,10 +1812,18 @@ fetch('/api/listings')
   .catch(() => {});
 
 loadAuctions();
-if (state.user?.tgId) loadSniperAlerts();
+loadServersMonitor();
+if (state.user?.tgId) {
+  loadSniperAlerts();
+  loadUserOffers();
+  loadReferralAndSellerProfile();
+}
 
-// Deep link support for public shop (?shop=Nick_Name)
+// Deep link support for public shop (?shop=Nick_Name) and referrals (?ref=TG_ID)
 const initialParams = new URLSearchParams(window.location.search);
+if (initialParams.get('ref')) {
+  localStorage.setItem('arz_ref', initialParams.get('ref'));
+}
 if (initialParams.get('shop')) {
   openShopByNick(initialParams.get('shop'));
 }
