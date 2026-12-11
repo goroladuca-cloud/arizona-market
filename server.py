@@ -227,8 +227,12 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             pass
 
     def end_headers(self):
-        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-        self.send_header("Pragma", "no-cache")
+        p = getattr(self, "path", "") or ""
+        if p.startswith("/assets/") or p.startswith("/uploads/") or p.startswith("/manifest.json"):
+            self.send_header("Cache-Control", "public, max-age=604800")
+        else:
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            self.send_header("Pragma", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
