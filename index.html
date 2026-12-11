@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Arizona Market — Торговая площадка и аналитика цен Arizona Role Play</title>
   <meta name="description" content="Современный маркетплейс для игроков Arizona RP: все 33 сервера и Vice City. Покупка, продажа, аренда аксессуаров, автобазар, дома, бизнесы и живая аналитика цен." />
+  <meta name="theme-color" content="#0A0B0F" />
+  <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/jpeg" href="./assets/logo.jpg" />
   <link rel="apple-touch-icon" href="./assets/logo.jpg" />
   <meta property="og:title" content="Arizona RP Market — Торговая площадка и аналитика цен" />
@@ -12,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&family=Unbounded:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/styles.css?v=10" />
+  <link rel="stylesheet" href="./css/styles.css?v=11" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -32,6 +34,11 @@
   <!-- Toast Container -->
   <div id="toast-root" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=10"></script>
+  <script type="module" src="./js/app.js?v=11"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+    }
+  </script>
 </body>
 </html>
