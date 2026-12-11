@@ -26,6 +26,7 @@ import {
   buildVrAdText,
   triggerAutoSendNow,
 } from './store.js';
+import { ANALYTICS_ITEMS } from './data.js';
 import {
   renderTopbar,
   renderMobileNav,
@@ -50,6 +51,7 @@ import {
   renderShopView,
   renderOfferModal,
   renderMonitoringView,
+  renderLeadersView,
 } from './views.js';
 
 const topbarEl = document.getElementById('topbar');
@@ -71,6 +73,43 @@ window.addEventListener('beforeinstallprompt', (e) => {
   deferredInstallPrompt = e;
   state.pwaPromptReady = true;
 });
+
+function updatePostPriceVerdict(title, price, currency) {
+  const el = document.getElementById('post-price-verdict');
+  if (!el) return;
+  const q = (title || '').trim().toLowerCase();
+  if (!q || !price || price <= 0) {
+    el.innerHTML = '';
+    return;
+  }
+  const match = ANALYTICS_ITEMS.find((i) => q.includes(i.name.toLowerCase()) || i.name.toLowerCase().includes(q));
+  if (!match) {
+    el.innerHTML = '';
+    return;
+  }
+  const rate = state.vcRate || 105;
+  const avgSA = match.avgVC * rate;
+  const inputSA = currency === 'VC$' ? price * rate : price;
+  const pct = Math.round(((inputSA - avgSA) / Math.max(1, avgSA)) * 100);
+  if (pct <= -10) {
+    el.innerHTML = `<span class="delta-pill delta-good">⚡ Ниже рынка на ${Math.abs(pct)}% — купят очень быстро (рынок ~${Math.round(avgSA / 1e6)}кк SA$)</span>`;
+  } else if (pct >= 15) {
+    el.innerHTML = `<span class="delta-pill delta-high">🔴 Выше рынка на +${pct}% (средняя ~${Math.round(avgSA / 1e6)}кк SA$)</span>`;
+  } else {
+    el.innerHTML = `<span class="delta-pill delta-good">🟢 В рынке (${pct >= 0 ? '+' : ''}${pct}% к средней ~${Math.round(avgSA / 1e6)}кк SA$)</span>`;
+  }
+}
+
+async function loadLeaders() {
+  try {
+    const r = await fetch('/api/leaders');
+    if (r.ok) {
+      const d = await r.json();
+      state.leaders = d.leaders || [];
+      notify();
+    }
+  } catch { /* ignore */ }
+}
 
 async function loadServersMonitor() {
   try {
@@ -390,6 +429,9 @@ function renderApp() {
     case 'monitoring':
       mainEl.innerHTML = renderMonitoringView();
       break;
+    case 'leaders':
+      mainEl.innerHTML = renderLeadersView();
+      break;
     default:
       mainEl.innerHTML = renderCatalogView();
   }
@@ -401,7 +443,7 @@ function renderApp() {
   if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
 
   // Restore focus for continuous typing inputs
-  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate', 'arb-buy-sa', 'arb-sell-sa', 'arb-buy-rate', 'arb-sell-rate', 'arb-flight-sa'].includes(activeId)) {
+  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate', 'arb-buy-sa', 'arb-sell-sa', 'arb-buy-rate', 'arb-sell-rate', 'arb-flight-sa', 'trade-give-cash', 'trade-take-cash'].includes(activeId)) {
     const restored = document.getElementById(activeId);
     if (restored) {
       restored.focus();
@@ -489,6 +531,53 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'refresh-leaders') {
+    loadLeaders().then(() => showToast('Таблица лидеров обновлена', 'success'));
+    return;
+  }
+
+  if (action === 'trade-add-item') {
+    const side = target.dataset.side === 'take' ? 'take' : 'give';
+    const sel = document.getElementById(side === 'give' ? 'trade-add-give-sel' : 'trade-add-take-sel');
+    if (sel?.value && state.tradeCalc[side].length < 5) {
+      state.tradeCalc[side].push(sel.value);
+      notify();
+    }
+    return;
+  }
+
+  if (action === 'trade-remove-item') {
+    const side = target.dataset.side === 'take' ? 'take' : 'give';
+    const idx = Number(target.dataset.idx);
+    if (!Number.isNaN(idx)) {
+      state.tradeCalc[side].splice(idx, 1);
+      notify();
+    }
+    return;
+  }
+
+  if (action === 'apply-post-hint') {
+    const hid = target.dataset.hintId;
+    const found = ANALYTICS_ITEMS.find((i) => i.id === hid);
+    if (found) {
+      const titleEl = document.getElementById('post-title');
+      const catEl = document.getElementById('post-category');
+      const priceEl = document.getElementById('post-price');
+      const curEl = document.getElementById('post-currency');
+      const tagsEl = document.getElementById('post-tags');
+      if (titleEl) titleEl.value = found.name;
+      if (catEl && found.category) catEl.value = found.category;
+      if (curEl) curEl.value = 'SA$';
+      if (priceEl) priceEl.value = Math.round(found.avgVC * (state.vcRate || 105));
+      if (tagsEl && !tagsEl.value) tagsEl.value = `${found.category === 'vehicles' ? 'Тюнинг, АБ' : 'ЦР, VC'}, торг`;
+      const hintsEl = document.getElementById('post-smart-hints');
+      if (hintsEl) hintsEl.innerHTML = '';
+      updatePostPriceVerdict(found.name, Number(priceEl?.value || 0), 'SA$');
+      showToast(`Подставлена рыночная цена для «${found.name}»`, 'success');
+    }
+    return;
+  }
+
   if (action === 'refresh-monitoring') {
     loadServersMonitor().then(() => showToast('Онлайн серверов обновлён', 'success'));
     return;
@@ -551,6 +640,7 @@ document.addEventListener('click', (e) => {
     else if (state.view === 'searches') loadSniperAlerts();
     else if (state.view === 'antiscam') loadAntiscamRecent();
     else if (state.view === 'monitoring') loadServersMonitor();
+    else if (state.view === 'leaders') loadLeaders();
     else if (state.view === 'my-listings') {
       loadUserOffers();
       loadReferralAndSellerProfile();
@@ -1144,6 +1234,35 @@ document.addEventListener('input', (e) => {
   } else if (id === 'arb-flight-sa') {
     state.vcArb.flightCostSA = Number(e.target.value) || 0;
     notify();
+  } else if (id === 'trade-give-cash') {
+    state.tradeCalc.giveCashSA = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'trade-take-cash') {
+    state.tradeCalc.takeCashSA = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'post-title') {
+    const q = (e.target.value || '').trim().toLowerCase();
+    const hintsEl = document.getElementById('post-smart-hints');
+    if (hintsEl) {
+      if (q.length < 2) {
+        hintsEl.innerHTML = '';
+      } else {
+        const hits = ANALYTICS_ITEMS.filter((i) => i.name.toLowerCase().includes(q)).slice(0, 4);
+        hintsEl.innerHTML = hits
+          .map(
+            (h) =>
+              `<button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;padding:4px 8px" data-action="apply-post-hint" data-hint-id="${h.id}">✨ ${h.name} (~${Math.round((h.avgVC * (state.vcRate || 105)) / 1e6)}кк SA$)</button>`
+          )
+          .join('');
+      }
+    }
+    const curVal = Number(document.getElementById('post-price')?.value || 0);
+    const curUnit = document.getElementById('post-currency')?.value || 'SA$';
+    if (curVal > 0) updatePostPriceVerdict(e.target.value, curVal, curUnit);
+  } else if (id === 'post-price') {
+    const titleVal = document.getElementById('post-title')?.value || '';
+    const curUnit = document.getElementById('post-currency')?.value || 'SA$';
+    updatePostPriceVerdict(titleVal, Number(e.target.value) || 0, curUnit);
   } else if (id === 'pay-amount-input') {
     if (paymentCtx) paymentCtx.amountRub = Number(e.target.value) || 0;
   } else if (id === 'calc-rate') {
