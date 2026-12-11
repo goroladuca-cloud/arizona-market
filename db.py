@@ -1,4 +1,5 @@
 """Shared SQLite database layer for Arizona Market website & Telegram Auth Bot."""
+import json
 import os
 import secrets
 import sqlite3
@@ -6,13 +7,56 @@ import time
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "arizona_market.db")
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 SESSION_TTL_SECONDS = 600  # 10 minutes
+
+_USE_PG = False
+_PSYCOPG = None
+if DATABASE_URL.startswith(("postgres://", "postgresql://")):
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+        _PSYCOPG = psycopg
+        _USE_PG = True
+    except ImportError:
+        _USE_PG = False
+
+
+class _PgConnWrapper:
+    """Thin compatibility wrapper so SQLite '?' queries work transparently on PostgreSQL/Supabase."""
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql, params=()):
+        pg_sql = sql.replace("?", "%s")
+        return self._conn.execute(pg_sql, params)
+
+    def commit(self):
+        self._conn.commit()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type:
+            self._conn.rollback()
+        else:
+            self._conn.commit()
+        self._conn.close()
 
 
 def get_conn():
+    if _USE_PG and _PSYCOPG:
+        from psycopg.rows import dict_row
+        conn = _PSYCOPG.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+        return _PgConnWrapper(conn)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def get_storage_backend():
+    return "postgresql (supabase)" if _USE_PG else "sqlite"
 
 
 def init_db():
@@ -87,17 +131,23 @@ def init_db():
                 category TEXT NOT NULL DEFAULT 'accessories',
                 deal_type TEXT NOT NULL DEFAULT 'sell',
                 server_id TEXT NOT NULL DEFAULT 'vc',
-                price_sa INTEGER NOT NULL,
+                price_sa BIGINT NOT NULL,
                 currency TEXT NOT NULL DEFAULT 'SA$',
                 description TEXT NOT NULL DEFAULT '',
                 seller_tg_id TEXT NOT NULL,
                 seller_nick TEXT NOT NULL,
                 seller_tg TEXT NOT NULL DEFAULT '',
                 image TEXT NOT NULL DEFAULT '',
+                meta_json TEXT NOT NULL DEFAULT '{}',
                 created_at INTEGER NOT NULL
             )
             """
         )
+        # Safe migration for existing SQLite DBs missing meta_json
+        if not _USE_PG:
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(listings)").fetchall()]
+            if "meta_json" not in cols:
+                conn.execute("ALTER TABLE listings ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
         conn.commit()
 
 
@@ -347,17 +397,18 @@ def set_setting(key, value):
 
 # ==================== SHARED LISTINGS (BOT <-> SITE) ====================
 
-def create_db_listing(title, category, deal_type, server_id, price_sa, currency, description, seller_tg_id, seller_nick, seller_tg, image=""):
+def create_db_listing(title, category, deal_type, server_id, price_sa, currency, description, seller_tg_id, seller_nick, seller_tg, image="", meta=None):
     init_db()
     now = int(time.time())
     lot_id = f"lot-{secrets.token_hex(4)}"
+    meta_str = json.dumps(meta or {}, ensure_ascii=False)
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO listings (id, title, category, deal_type, server_id, price_sa, currency, description, seller_tg_id, seller_nick, seller_tg, image, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO listings (id, title, category, deal_type, server_id, price_sa, currency, description, seller_tg_id, seller_nick, seller_tg, image, meta_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (lot_id, title.strip(), category, deal_type, server_id, int(price_sa), currency, description.strip(), str(seller_tg_id), seller_nick, seller_tg, image or "", now),
+            (lot_id, title.strip(), category, deal_type, server_id, int(price_sa), currency, description.strip(), str(seller_tg_id), seller_nick, seller_tg, image or "", meta_str, now),
         )
         conn.commit()
     return get_db_listing(lot_id)
