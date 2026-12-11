@@ -826,18 +826,19 @@ export function applyBoostToListing(listingId, boostId) {
   const lot = state.listings.find((l) => l.id === listingId);
   if (!boost || !lot) return { ok: false, error: 'Лот или услуга не найдены' };
 
-  const discount = state.subscription ? 0.75 : 1;
+  const tier = state.subscription?.tier || '';
+  const discount = tier === 'vip_plus' ? 0 : tier === 'vip_pro' ? 0.5 : tier === 'vip' ? 0.75 : 1;
   const finalPrice = Math.round(boost.priceRub * discount);
-  if (state.walletBalance < finalPrice) {
+  if (finalPrice > 0 && state.walletBalance < finalPrice) {
     return { ok: false, error: `Недостаточно средств (нужно ${finalPrice} ₽)` };
   }
 
   state.walletBalance -= finalPrice;
   state.walletHistory.unshift({
     id: 'tx-' + Date.now(),
-    title: `${boost.name} · ${lot.title}`,
-    amount: `-${finalPrice} ₽`,
-    tone: 'minus',
+    title: `${boost.name} · ${lot.title}${tier === 'vip_plus' ? ' (VIP Plus: 0 ₽)' : ''}`,
+    amount: finalPrice > 0 ? `-${finalPrice} ₽` : '0 ₽ (VIP+)',
+    tone: finalPrice > 0 ? 'minus' : 'plus',
     time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
   });
   if (boostId === 'boost_autosend') {
