@@ -54,6 +54,8 @@ EXEMPT_PREFIXES = (
     "/sw.js",
     "/api/tg-webhook",
     "/api/payments/webhook/",
+    "/api/discord/interactions",
+    "/api/discord/bootstrap",
     "/api/cron/",
     "/api/shield/",
 )
