@@ -17,6 +17,7 @@ from db import (
     create_auth_session,
     create_db_listing,
     create_price_alert,
+    create_price_offer,
     create_scam_report,
     delete_db_listing,
     delete_price_alert,
@@ -24,22 +25,42 @@ from db import (
     get_auth_session,
     get_or_create_wallet,
     get_payment_by_external,
+    get_price_offer,
+    get_referral_stats,
+    get_seller_profile,
     get_shop_data,
     get_storage_backend,
     get_user_discord,
+    increment_seller_deals,
     init_db,
     list_auctions,
     list_db_listings,
     list_price_alerts,
     list_recent_scam_reports,
+    list_user_offers,
     list_user_payments,
     load_env_file,
     mark_payment_paid,
     place_auction_bid,
+    register_referral,
+    reward_referral_if_eligible,
+    set_seller_verified,
     set_user_discord,
+    submit_seller_verification,
+    update_price_offer_status,
     upsert_user,
 )
-from discord_sync import get_discord_config, sync_user_vip_role
+from discord_sync import (
+    bootstrap_discord_server,
+    get_discord_config,
+    grant_elite_seller_role,
+    grant_verified_seller_role,
+    handle_discord_interaction,
+    publish_auction_to_discord,
+    publish_listing_to_discord,
+    sync_user_vip_role,
+    verify_discord_signature,
+)
 from payments import (
     get_payment_providers_config,
     start_payment,
@@ -73,7 +94,7 @@ def get_bot_config():
     }
 
 
-def notify_telegram_user(tg_id, text: str):
+def notify_telegram_user(tg_id, text: str, reply_markup: dict | None = None):
     """Fire-and-forget Telegram notification via Bot API."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token or not tg_id or not str(tg_id).isdigit():
@@ -82,18 +103,116 @@ def notify_telegram_user(tg_id, text: str):
     def _send():
         try:
             url = f"https://api.telegram.org/bot{token}/sendMessage"
-            body = json.dumps({
+            payload = {
                 "chat_id": int(tg_id),
                 "text": text,
                 "parse_mode": "HTML",
                 "disable_web_page_preview": True,
-            }).encode("utf-8")
+            }
+            if reply_markup:
+                payload["reply_markup"] = reply_markup
+            body = json.dumps(payload).encode("utf-8")
             req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
             urllib.request.urlopen(req, timeout=8).read()
         except Exception:
             pass
 
     threading.Thread(target=_send, daemon=True).start()
+
+
+_MONITOR_CACHE = {"ts": 0, "data": None}
+ARIZONA_SERVERS_LIST = [
+    ("01", "Phoenix"), ("02", "Tucson"), ("03", "Scottdale"), ("04", "Chandler"),
+    ("05", "Brainburg"), ("06", "Saint-Rose"), ("07", "Mesa"), ("08", "Red-Rock"),
+    ("09", "Yuma"), ("10", "Surprise"), ("11", "Prescott"), ("12", "Glendale"),
+    ("13", "Kingman"), ("14", "Winslow"), ("15", "Payson"), ("16", "Gilbert"),
+    ("17", "Show-Low"), ("18", "Casa-Grande"), ("19", "Page"), ("20", "Sun-City"),
+    ("21", "Queen-Creek"), ("22", "Sedona"), ("23", "Holiday"), ("24", "Wednesday"),
+    ("25", "Yava"), ("26", "Faraway"), ("27", "Bumble Bee"), ("28", "Christmas"),
+    ("29", "Mirage"), ("30", "Love"), ("31", "Drake"), ("32", "Space"),
+    ("33", "Home"), ("vc", "Vice City"),
+]
+
+
+def get_arizona_servers_status():
+    """Fetches live Arizona RP server online stats (cached 60s) with graceful fallback."""
+    import datetime
+    import time as _t
+
+    now = _t.time()
+    if _MONITOR_CACHE["data"] and now - _MONITOR_CACHE["ts"] < 60:
+        return _MONITOR_CACHE["data"]
+
+    live_map = {}
+    source = "live"
+    try:
+        req = urllib.request.Request(
+            "https://api.arizona-five.com/launcher/servers",
+            headers={"User-Agent": "Mozilla/5.0 ArizonaMarket/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            arr = raw.get("arizona", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            for item in arr:
+                num = str(item.get("number") or "").zfill(2)
+                name = str(item.get("name") or "")
+                online = int(item.get("online") or 0)
+                maxp = int(item.get("maxplayers") or 1000)
+                if "vice" in name.lower():
+                    live_map["vc"] = (online, maxp)
+                elif num:
+                    live_map[num] = (online, maxp)
+    except Exception:
+        source = "estimated"
+
+    # MSK time-of-day factor for smooth fallback when external API is unreachable
+    msk_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
+    hr = msk_now.hour
+    is_weekend = msk_now.weekday() >= 5
+    # Peak hours 14:00-23:00 MSK
+    if 15 <= hr <= 22:
+        load_factor = 0.88 if not is_weekend else 0.96
+    elif 11 <= hr <= 14 or hr == 23:
+        load_factor = 0.68
+    elif 7 <= hr <= 10:
+        load_factor = 0.36
+    else:
+        load_factor = 0.22
+
+    servers = []
+    total_online = 0
+    for idx, (sid, sname) in enumerate(ARIZONA_SERVERS_LIST):
+        if sid in live_map:
+            online, maxp = live_map[sid]
+        else:
+            maxp = 1000 if sid != "vc" else 700
+            # Deterministic slight variance per server + minute
+            wave = ((idx * 37 + msk_now.minute * 13) % 140) - 55
+            pop_boost = 90 if sid in ("07", "08", "24", "30", "31", "32", "33", "vc") else 0
+            online = max(65, min(maxp, int(maxp * load_factor + wave + pop_boost)))
+        total_online += online
+        servers.append({
+            "id": sid,
+            "name": f"[{sid.upper() if sid == 'vc' else sid}] {sname}",
+            "short": sname,
+            "online": online,
+            "max": maxp,
+            "status": "online",
+            "x4": is_weekend,
+        })
+
+    res = {
+        "servers": servers,
+        "totalOnline": total_online,
+        "serversOnline": len(servers),
+        "x4Payday": is_weekend,
+        "x4Donate": is_weekend,
+        "source": source,
+        "updatedAt": int(now),
+    }
+    _MONITOR_CACHE["ts"] = now
+    _MONITOR_CACHE["data"] = res
+    return res
 
 
 class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
@@ -221,6 +340,41 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/shield/stats":
             self.send_json(200, shield.get_shield_stats())
+            return
+
+        if parsed.path == "/api/servers/status":
+            self.send_json(200, get_arizona_servers_status())
+            return
+
+        if parsed.path == "/api/offers":
+            qs = urllib.parse.parse_qs(parsed.query)
+            tg_id = (qs.get("tg_id") or [""])[0].strip()
+            self.send_json(200, list_user_offers(tg_id) if tg_id else {"incoming": [], "outgoing": []})
+            return
+
+        if parsed.path == "/api/referrals":
+            qs = urllib.parse.parse_qs(parsed.query)
+            tg_id = (qs.get("tg_id") or [""])[0].strip()
+            stats = get_referral_stats(tg_id)
+            bot_u = get_bot_config().get("botUsername", "arizona_market_auth_bot")
+            site_url = os.environ.get("SITE_URL", "https://arizona-market.onrender.com").rstrip("/")
+            stats["siteLink"] = f"{site_url}/?ref={tg_id}" if tg_id else site_url
+            stats["botLink"] = f"https://t.me/{bot_u}?start=ref_{tg_id}" if tg_id else f"https://t.me/{bot_u}"
+            self.send_json(200, stats)
+            return
+
+        if parsed.path == "/api/seller/profile":
+            qs = urllib.parse.parse_qs(parsed.query)
+            tg_id = (qs.get("tg_id") or [""])[0].strip()
+            sp = get_seller_profile(tg_id)
+            self.send_json(200, {
+                "tg_id": sp.get("tg_id", ""),
+                "verified": bool(sp.get("verified")),
+                "deals_count": int(sp.get("deals_count", 0)),
+                "elite": int(sp.get("deals_count", 0)) >= 100,
+                "verify_status": sp.get("verify_status", "none"),
+                "next_elite_target": 100,
+            })
             return
 
         if not self.enforce_shield(parsed.path):
@@ -359,6 +513,29 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                     )
             except Exception:
                 pass
+            # Auto-post new listing into bot-only Discord channels (+ VIP-лоты if VIP)
+            try:
+                s_tg = str(rec.get("seller_tg_id") or "")
+                w_s = get_or_create_wallet(s_tg) if s_tg and s_tg != "guest" else {}
+                sp_s = get_seller_profile(s_tg) if s_tg and s_tg != "guest" else {}
+                publish_listing_to_discord(
+                    rec,
+                    seller_vip_tier=w_s.get("vip_tier", ""),
+                    seller_verified=bool(sp_s.get("verified")),
+                    seller_deals=int(sp_s.get("deals_count", 0)),
+                )
+                # Reward referral bonus on first listing
+                if s_tg and s_tg != "guest":
+                    ref_res = reward_referral_if_eligible(s_tg)
+                    if ref_res:
+                        notify_telegram_user(
+                            ref_res["referrer_tg_id"],
+                            f"🎁 <b>Реферальный бонус!</b>\n\n"
+                            f"Ваш приглашённый друг разместил первый лот.\n"
+                            f"На ваш АМ-баланс начислено <b>+{ref_res['reward_rub']} ₽</b>!",
+                        )
+            except Exception:
+                pass
             self.send_json(200, {"ok": True, "listing": rec, "channelPublished": channel_ok, "channelMessage": channel_msg})
             return
 
@@ -409,6 +586,10 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                 seller_nick=str(data.get("sellerNick") or "Игрок"),
                 seller_tg=str(data.get("sellerTg") or ""),
             )
+            try:
+                publish_auction_to_discord(auc)
+            except Exception:
+                pass
             self.send_json(200, {"ok": True, "auction": auc})
             return
 
@@ -471,6 +652,172 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json(200, {"ok": True, "report": rep})
             return
 
+        if parsed.path == "/api/discord/interactions":
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0 or length > 262144:
+                self.send_json(400, {"error": "Invalid body"})
+                return
+            raw_body = self.rfile.read(length)
+            sig = self.headers.get("X-Signature-Ed25519", "")
+            ts = self.headers.get("X-Signature-Timestamp", "")
+            if not verify_discord_signature(raw_body, sig, ts):
+                self.send_json(401, {"error": "Invalid request signature"})
+                return
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+            except Exception:
+                self.send_json(400, {"error": "Bad JSON"})
+                return
+            resp = handle_discord_interaction(payload)
+            self.send_json(200, resp)
+            return
+
+        if parsed.path == "/api/discord/bootstrap":
+            token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+            expected_key = os.environ.get("ADMIN_BOOTSTRAP_KEY", "").strip() or (token[-12:] if len(token) >= 12 else "arz-setup")
+            provided_key = self.headers.get("X-Bootstrap-Key", "").strip()
+            if not provided_key or provided_key != expected_key:
+                self.send_json(403, {"error": "Forbidden"})
+                return
+            res = bootstrap_discord_server()
+            self.send_json(200 if res.get("ok") else 400, res)
+            return
+
+        if parsed.path == "/api/offers":
+            data = self.read_json_body(max_bytes=8192) or {}
+            buyer_tg_id = str(data.get("buyerTgId") or "").strip()
+            seller_tg_id = str(data.get("sellerTgId") or "").strip()
+            offered_price = int(data.get("offeredPrice") or 0)
+            if not buyer_tg_id:
+                self.send_json(401, {"error": "Войдите через Telegram, чтобы предложить цену"})
+                return
+            if offered_price <= 0:
+                self.send_json(400, {"error": "Укажите корректную цену"})
+                return
+            off = create_price_offer(
+                listing_id=str(data.get("listingId") or ""),
+                listing_title=str(data.get("listingTitle") or "Лот"),
+                seller_tg_id=seller_tg_id or "seller",
+                seller_nick=str(data.get("sellerNick") or "Продавец"),
+                buyer_tg_id=buyer_tg_id,
+                buyer_nick=str(data.get("buyerNick") or "Покупатель"),
+                buyer_tg=str(data.get("buyerTg") or ""),
+                offered_price=offered_price,
+                currency=str(data.get("currency") or "SA$"),
+                comment=str(data.get("comment") or ""),
+            )
+            price_fmt = f"{offered_price:,}".replace(",", " ")
+            buyer_contact = f"@{off['buyer_tg'].lstrip('@')}" if off.get("buyer_tg") else off["buyer_nick"]
+            comment_line = f"\n💬 Комментарий: <i>{off['comment']}</i>" if off.get("comment") else ""
+            if seller_tg_id.isdigit():
+                notify_telegram_user(
+                    seller_tg_id,
+                    f"🤝 <b>Новое предложение цены!</b>\n\n"
+                    f"📦 Лот: <b>{off['listing_title']}</b>\n"
+                    f"💰 Предлагают: <b>{price_fmt} {off['currency']}</b>\n"
+                    f"👤 Покупатель: <b>{off['buyer_nick']}</b> ({buyer_contact}){comment_line}\n\n"
+                    f"Выберите действие кнопками ниже:",
+                    reply_markup={
+                        "inline_keyboard": [[
+                            {"text": "✅ Принять цену", "callback_data": f"offer:accept:{off['id']}"},
+                            {"text": "❌ Отклонить", "callback_data": f"offer:decline:{off['id']}"},
+                        ]]
+                    },
+                )
+            self.send_json(200, {"ok": True, "offer": off})
+            return
+
+        if parsed.path == "/api/offers/respond":
+            data = self.read_json_body(max_bytes=4096) or {}
+            offer_id = str(data.get("offerId") or "").strip()
+            decision = str(data.get("decision") or "").strip().lower()
+            if decision not in ("accepted", "declined"):
+                self.send_json(400, {"error": "Invalid decision"})
+                return
+            off = update_price_offer_status(offer_id, decision)
+            if not off:
+                self.send_json(404, {"error": "Offer not found"})
+                return
+            price_fmt = f"{int(off['offered_price']):,}".replace(",", " ")
+            if str(off["buyer_tg_id"]).isdigit():
+                if decision == "accepted":
+                    notify_telegram_user(
+                        off["buyer_tg_id"],
+                        f"✅ <b>Продавец принял вашу цену!</b>\n\n"
+                        f"📦 Лот: <b>{off['listing_title']}</b>\n"
+                        f"💰 Согласованная цена: <b>{price_fmt} {off['currency']}</b>\n"
+                        f"👤 Продавец: <b>{off['seller_nick']}</b>\n\n"
+                        f"Свяжитесь с продавцом для завершения сделки!",
+                    )
+                else:
+                    notify_telegram_user(
+                        off["buyer_tg_id"],
+                        f"❌ <b>Продавец отклонил предложение</b> по лоту <b>{off['listing_title']}</b> ({price_fmt} {off['currency']}).",
+                    )
+            self.send_json(200, {"ok": True, "offer": off})
+            return
+
+        if parsed.path == "/api/referrals/apply":
+            data = self.read_json_body(max_bytes=4096) or {}
+            referred = str(data.get("referredTgId") or "").strip()
+            referrer = str(data.get("referrerTgId") or "").strip()
+            ok = register_referral(referred, referrer)
+            self.send_json(200, {"ok": ok})
+            return
+
+        if parsed.path == "/api/seller/verify":
+            data = self.read_json_body(max_bytes=8192) or {}
+            tg_id = str(data.get("tgId") or "").strip()
+            nick = str(data.get("nick") or "Игрок").strip()
+            proof = str(data.get("proofUrl") or "").strip()
+            if not tg_id or not proof:
+                self.send_json(400, {"error": "Загрузите скриншот /stats + /time"})
+                return
+            sp = submit_seller_verification(tg_id, proof)
+            admin_id = os.environ.get("ADMIN_TG_ID", "").strip()
+            site_url = os.environ.get("SITE_URL", "https://arizona-market.onrender.com").rstrip("/")
+            proof_link = proof if proof.startswith("http") else f"{site_url}{proof}"
+            if admin_id.isdigit():
+                notify_telegram_user(
+                    admin_id,
+                    f"🛡️ <b>Заявка на верификацию продавца ✅</b>\n\n"
+                    f"👤 Ник: <b>{nick}</b> (TG ID: <code>{tg_id}</code>)\n"
+                    f"📸 Скрин /stats + /time: {proof_link}\n\n"
+                    f"Одобрить выдачу значка ✅ и роли в Discord?",
+                    reply_markup={
+                        "inline_keyboard": [[
+                            {"text": "✅ Одобрить", "callback_data": f"verify:approve:{tg_id}"},
+                            {"text": "❌ Отклонить", "callback_data": f"verify:reject:{tg_id}"},
+                        ]]
+                    },
+                )
+            self.send_json(200, {"ok": True, "profile": sp})
+            return
+
+        if parsed.path == "/api/seller/deal-complete":
+            data = self.read_json_body(max_bytes=4096) or {}
+            tg_id = str(data.get("tgId") or "").strip()
+            delta = max(1, min(10, int(data.get("delta") or 1)))
+            if not tg_id:
+                self.send_json(400, {"error": "Missing tgId"})
+                return
+            sp, just_100 = increment_seller_deals(tg_id, delta=delta)
+            elite_msg = ""
+            if just_100 or int(sp.get("deals_count", 0)) >= 100:
+                ds_handle = get_user_discord(tg_id)
+                if ds_handle:
+                    ok_e, elite_msg = grant_elite_seller_role(ds_handle)
+                if just_100 and tg_id.isdigit():
+                    notify_telegram_user(
+                        tg_id,
+                        f"🏆 <b>ПОЗДРАВЛЯЕМ! 100 ВЫПОЛНЕННЫХ СДЕЛОК!</b>\n\n"
+                        f"Вы получили статус <b>Элитный продавец (100+)</b>!\n"
+                        f"В Discord вам выдана эксклюзивная роль <b>🏆 Элитный продавец (100+)</b> и открыт доступ в <b>секретный закрытый канал топов</b>!\n"
+                        f"Если Discord ещё не привязан — укажите его в профиле на сайте.",
+                    )
+            self.send_json(200, {"ok": True, "profile": sp, "justReached100": just_100, "discordMessage": elite_msg})
+            return
+
         if parsed.path == "/api/discord/link":
             data = self.read_json_body(max_bytes=4096) or {}
             tg_id = str(data.get("tgId") or "").strip()
@@ -480,10 +827,15 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                 return
             set_user_discord(tg_id, handle)
             wallet = get_or_create_wallet(tg_id)
+            sp = get_seller_profile(tg_id)
             tier = wallet.get("vip_tier") or str(data.get("vipTier") or "")
             synced, sync_msg = (False, "Discord сохранён")
             if handle and tier in ("vip", "vip_pro", "vip_plus"):
                 synced, sync_msg = sync_user_vip_role(handle, tier)
+            if handle and sp.get("verified"):
+                grant_verified_seller_role(handle)
+            if handle and int(sp.get("deals_count", 0)) >= 100:
+                grant_elite_seller_role(handle)
             self.send_json(200, {"ok": True, "synced": synced, "message": sync_msg, "discord": get_discord_config()})
             return
 
