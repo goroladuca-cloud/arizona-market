@@ -11,6 +11,9 @@ import {
   updateUserProfile,
   logoutUser,
   addListing,
+  mergeServerListings,
+  toggleCompare,
+  toggleSmartTag,
   bumpListing,
   deleteListing,
   openOrCreateChat,
@@ -36,6 +39,7 @@ import {
   renderListingModal,
   renderSellerModal,
   renderPostModal,
+  renderCompareModal,
   renderPaymentModal,
   renderAuthModal,
 } from './views.js';
@@ -203,7 +207,8 @@ function renderModal() {
   let html = '';
   if (currentModal.type === 'listing') html = renderListingModal(currentModal.id);
   else if (currentModal.type === 'seller') html = renderSellerModal(currentModal.id);
-  else if (currentModal.type === 'post') html = renderPostModal();
+  else if (currentModal.type === 'post') html = renderPostModal(currentModal.dealType || 'sell');
+  else if (currentModal.type === 'compare') html = renderCompareModal();
   else if (currentModal.type === 'payment') html = renderPaymentModal(paymentCtx);
   else if (currentModal.type === 'auth') html = renderAuthModal(authSession);
 
@@ -250,7 +255,7 @@ function renderApp() {
   if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
 
   // Restore focus for continuous typing inputs
-  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate'].includes(activeId)) {
+  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate', 'arb-buy-sa', 'arb-sell-sa'].includes(activeId)) {
     const restored = document.getElementById(activeId);
     if (restored) {
       restored.focus();
@@ -324,7 +329,74 @@ document.addEventListener('click', (e) => {
 
   if (action === 'set-category') {
     state.filters.category = target.dataset.category;
+    state.filters.smartTags = [];
     notify();
+    return;
+  }
+
+  if (action === 'toggle-smart-tag') {
+    toggleSmartTag(target.dataset.tag);
+    return;
+  }
+
+  if (action === 'set-analytics-tab') {
+    state.analyticsTab = target.dataset.tab;
+    notify();
+    return;
+  }
+
+  if (action === 'search-set-parts') {
+    state.filters.category = 'accessories';
+    state.view = 'catalog';
+    notify();
+    return;
+  }
+
+  if (action === 'toggle-compare') {
+    e.stopPropagation();
+    const res = toggleCompare(target.dataset.id);
+    if (res.full) showToast('Можно сравнить максимум 3 лота');
+    return;
+  }
+
+  if (action === 'open-compare-modal') {
+    openModal({ type: 'compare' });
+    return;
+  }
+
+  if (action === 'clear-compare') {
+    state.compareIds = [];
+    notify();
+    return;
+  }
+
+  if (action === 'open-buy-request') {
+    if (!state.user) {
+      openModal({ type: 'auth' });
+      startTelegramAuthSession();
+      showToast('Войдите в аккаунт, чтобы разместить заявку на скупку');
+      return;
+    }
+    pendingPostImages = [];
+    openModal({ type: 'post', dealType: 'buy' });
+    return;
+  }
+
+  if (action === 'publish-lot-channel') {
+    const lot = state.listings.find((l) => l.id === target.dataset.id);
+    if (!lot) return;
+    fetch('/api/listings/publish-channel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...lot,
+        sellerNick: state.user?.nick || 'Player',
+        sellerTg: state.user?.tg || '',
+      }),
+    })
+      .then((r) => r.json())
+      .then((d) => showToast(d.ok ? 'Лот опубликован в @arizona_rp_market_news!' : (d.message || 'Ошибка публикации'), d.ok ? 'success' : 'default'))
+      .catch(() => showToast('Не удалось отправить в канал'));
     return;
   }
 
@@ -350,6 +422,7 @@ document.addEventListener('click', (e) => {
       maxPrice: '',
       vcOnly: false,
       verifiedOnly: false,
+      smartTags: [],
       sort: 'newest',
     };
     notify();
@@ -687,6 +760,12 @@ document.addEventListener('input', (e) => {
   } else if (id === 'calc-sell') {
     state.calc.sellPriceVC = Number(e.target.value) || 0;
     notify();
+  } else if (id === 'arb-buy-sa') {
+    state.vcArb.buyPriceSA = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'arb-sell-sa') {
+    state.vcArb.sellPriceSA = Number(e.target.value) || 0;
+    notify();
   } else if (id === 'pay-amount-input') {
     if (paymentCtx) paymentCtx.amountRub = Number(e.target.value) || 0;
   } else if (id === 'calc-rate') {
@@ -712,6 +791,27 @@ document.addEventListener('change', (e) => {
     notify();
   } else if (id === 'filter-verified-only') {
     state.filters.verifiedOnly = e.target.checked;
+    notify();
+  } else if (id === 'arb-buy-srv') {
+    state.vcArb.buyServerId = e.target.value;
+    notify();
+  } else if (id === 'arb-sell-srv') {
+    state.vcArb.sellServerId = e.target.value;
+    notify();
+  } else if (id === 'arb-comm') {
+    state.vcArb.commPct = Number(e.target.value) || 2;
+    notify();
+  } else if (e.target.classList.contains('set90-item-select')) {
+    const slot = e.target.dataset.slot;
+    state.set90[slot] = { ...(state.set90[slot] || {}), itemId: e.target.value };
+    notify();
+  } else if (e.target.classList.contains('set90-upg-select')) {
+    const slot = e.target.dataset.slot;
+    state.set90[slot] = { ...(state.set90[slot] || {}), upgrade: Number(e.target.value) };
+    notify();
+  } else if (e.target.classList.contains('set90-patch-select')) {
+    const slot = e.target.dataset.slot;
+    state.set90[slot] = { ...(state.set90[slot] || {}), patch: e.target.value };
     notify();
   } else if (id === 'calc-comm') {
     state.calc.commissionPct = Number(e.target.value);
@@ -887,8 +987,9 @@ document.addEventListener('submit', (e) => {
     const tagsRaw = document.getElementById('post-tags').value;
     const description = document.getElementById('post-desc').value;
     const vcAvailable = document.getElementById('post-vc').checked;
-    const autoSendEnabled = document.getElementById('post-autosend')?.checked || false;
+    const publishToChannel = document.getElementById('post-to-channel')?.checked || false;
     const vip = document.getElementById('post-vip').checked;
+    const dailyIncomeSA = Number(document.getElementById('post-daily-income')?.value) || 0;
     const images = [...pendingPostImages];
     const image = images[0] || '';
 
@@ -900,7 +1001,7 @@ document.addEventListener('submit', (e) => {
     const themes = ['crimson', 'gold', 'emerald', 'violet', 'cyan', 'amber'];
     const artTheme = themes[Math.floor(Math.random() * themes.length)];
 
-    addListing({
+    const newLot = addListing({
       title,
       category,
       dealType,
@@ -908,8 +1009,8 @@ document.addEventListener('submit', (e) => {
       price,
       currency,
       vcAvailable,
-      autoSendEnabled,
       vip,
+      dailyIncomeSA,
       image,
       images,
       artTheme,
@@ -918,10 +1019,31 @@ document.addEventListener('submit', (e) => {
       description,
     });
 
+    if (newLot) {
+      fetch('/api/listings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...newLot,
+          sellerTgId: state.user?.tgId || state.user?.tg || 'guest',
+          sellerNick: state.user?.nick || 'Player',
+          sellerTg: state.user?.tg || '',
+          publishToChannel,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.channelPublished) {
+            showToast('Лот также опубликован в @arizona_rp_market_news!', 'success');
+          }
+        })
+        .catch(() => {});
+    }
+
     closeModal();
     state.view = 'catalog';
     notify();
-    showToast('Объявление опубликовано!', 'success');
+    showToast(dealType === 'buy' ? 'Заявка на скупку размещена!' : 'Объявление опубликовано!', 'success');
     return;
   }
 
@@ -1011,6 +1133,13 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Subscribe & Initial Render
+// Subscribe & Initial Render + Sync shared server listings
 subscribe(renderApp);
 renderApp();
+
+fetch('/api/listings')
+  .then((r) => (r.ok ? r.json() : null))
+  .then((d) => {
+    if (d?.listings) mergeServerListings(d.listings);
+  })
+  .catch(() => {});
