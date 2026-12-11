@@ -42,6 +42,7 @@ from db import (
     reward_referral_if_eligible,
     set_seller_verified,
     set_setting,
+    set_user_discord,
     submit_seller_verification,
     update_price_offer_status,
     upsert_user,
@@ -51,6 +52,8 @@ from discord_sync import (
     grant_elite_seller_role,
     grant_verified_seller_role,
     publish_listing_to_discord,
+    start_discord_giveaway,
+    sync_user_vip_role,
 )
 
 SERVERS_MAP = {
@@ -219,8 +222,8 @@ def bottom_menu_keyboard():
             [{"text": "💰 Подбор под бюджет"}, {"text": "🎯 Снайпер цен"}],
             [{"text": "📊 Цены Vice City"}, {"text": "💎 Кошелёк и VIP"}],
             [{"text": "🛡️ Верификация ✅"}, {"text": "🎁 Рефералы"}],
-            [{"text": "📈 Моя сводка"}, {"text": "👤 Профиль"}],
-            [{"text": "🌐 Сайт и Discord"}],
+            [{"text": "📈 Моя сводка"}, {"text": "🧮 Калькулятор"}],
+            [{"text": "👤 Профиль"}, {"text": "🌐 Сайт и Discord"}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -728,6 +731,17 @@ def handle_message(bot: TelegramBot, msg: dict):
         _send_seller_digest(bot, chat_id, tg_id, user)
         return
 
+    if text == "🧮 Калькулятор":
+        USER_FLOW[tg_id] = {"step": "profit_calc"}
+        bot.send_message(
+            chat_id,
+            "🧮 <b>Калькулятор перекупа и комиссий Arizona RP</b>\n\n"
+            "Отправьте через пробел <b>цену покупки и цену продажи</b>, например:\n"
+            "<code>500кк 620кк</code> или <code>12кк 15кк vc</code>",
+            reply_markup=bottom_menu_keyboard(),
+        )
+        return
+
     if text == "👤 Профиль":
         USER_FLOW.pop(tg_id, None)
         if not user:
@@ -735,19 +749,25 @@ def handle_message(bot: TelegramBot, msg: dict):
             return
         srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
         sp = get_seller_profile(tg_id)
+        ds_h = get_user_discord(tg_id)
         bot.send_message(
             chat_id,
             f"👤 <b>Ваш профиль Arizona RP Market</b>\n\n"
             f"<blockquote>"
             f"Ник: <b>{user['rp_nick']}</b> {'✅' if sp.get('verified') else ''}\n"
             f"Сервер: <b>{srv_name}</b>\n"
+            f"Discord: <b>{ds_h or 'Не привязан'}</b>\n"
             f"Сделок: <b>{sp.get('deals_count', 0)} / 100</b>"
             f"</blockquote>",
             reply_markup={
                 "inline_keyboard": [
                     [
-                        {"text": "📦 Мои лоты", "callback_data": "menu:my"},
+                        {"text": "✏️ Сменить RP-ник", "callback_data": "profile:nick"},
                         {"text": "🌐 Сменить сервер", "callback_data": "profile:server"},
+                    ],
+                    [
+                        {"text": "🔗 Привязать Discord", "callback_data": "profile:discord"},
+                        {"text": "📦 Мои лоты", "callback_data": "menu:my"},
                     ],
                     [{"text": "🌐 Открыть личный кабинет на сайте", "url": SITE_URL}],
                 ]
@@ -1124,6 +1144,26 @@ def handle_message(bot: TelegramBot, msg: dict):
         _send_seller_digest(bot, chat_id, tg_id, user)
         return
 
+    # /profit <buy> <sell> — Item 5
+    if text.startswith("/profit"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2:
+            USER_FLOW[tg_id] = {"step": "profit_calc"}
+            bot.send_message(chat_id, "🧮 Введите цену покупки и продажи через пробел (например: <code>500кк 620кк</code>):")
+            return
+        _run_profit_calc(bot, chat_id, parts[1])
+        return
+
+    # /giveaway <prize> — Item 8 (launch Discord giveaway from Telegram!)
+    if text.startswith("/giveaway"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2:
+            bot.send_message(chat_id, "🎉 Пример запуска розыгрыша в Discord:\n<code>/giveaway VIP Plus на 30 дней</code>")
+            return
+        ok, msg_res = start_discord_giveaway(parts[1].strip(), winners_count=1)
+        bot.send_message(chat_id, f"{'✅' if ok else '❌'} {msg_res}")
+        return
+
     # /x4alert [text] — Admin announcement to Discord #🔔-акции-и-x4 (Item 11)
     if text.startswith("/x4alert"):
         parts = text.split(maxsplit=1)
@@ -1150,6 +1190,43 @@ def handle_message(bot: TelegramBot, msg: dict):
     # Check if user is in registration / interactive button flow
     flow = USER_FLOW.get(tg_id)
     if flow:
+        if flow["step"] == "profit_calc":
+            USER_FLOW.pop(tg_id, None)
+            _run_profit_calc(bot, chat_id, text)
+            return
+
+        if flow["step"] == "change_nick":
+            if not re.match(r"^[A-Za-z0-9_]{3,24}$", text):
+                bot.send_message(chat_id, "Ник должен быть на латинице с <code>_</code> (3–24 символа), например: <code>Connor_Vercetti</code>:")
+                return
+            srv = user["server_id"] if user else "07"
+            upsert_user(tg_id, username, first_name, text, srv)
+            USER_FLOW.pop(tg_id, None)
+            bot.send_message(chat_id, f"✅ Игровой RP-ник изменён на <b>{text}</b>!", reply_markup=bottom_menu_keyboard())
+            return
+
+        if flow["step"] == "link_discord":
+            handle = text.strip().lstrip("@")
+            if len(handle) < 2 or len(handle) > 40:
+                bot.send_message(chat_id, "Введите корректный Discord username (например: <code>dimasikdev</code>):")
+                return
+            set_user_discord(tg_id, handle)
+            USER_FLOW.pop(tg_id, None)
+            w = get_or_create_wallet(tg_id)
+            sp = get_seller_profile(tg_id)
+            sync_lines = [f"🔗 Discord <code>{handle}</code> успешно привязан!"]
+            if w.get("vip_tier") in ("vip", "vip_pro", "vip_plus"):
+                ok_v, msg_v = sync_user_vip_role(handle, w["vip_tier"])
+                sync_lines.append(f"• VIP-роль: {msg_v}")
+            if sp.get("verified"):
+                _, msg_vr = grant_verified_seller_role(handle)
+                sync_lines.append(f"• Верификация: {msg_vr}")
+            if int(sp.get("deals_count", 0)) >= 100:
+                _, msg_el = grant_elite_seller_role(handle)
+                sync_lines.append(f"• 100+ сделок: {msg_el}")
+            bot.send_message(chat_id, "\n".join(sync_lines), reply_markup=bottom_menu_keyboard())
+            return
+
         if flow["step"] == "search_query":
             USER_FLOW.pop(tg_id, None)
             send_market_feed(bot, chat_id, query=text)
@@ -1275,6 +1352,34 @@ def handle_message(bot: TelegramBot, msg: dict):
     bot.send_message(
         chat_id,
         "Отправьте код входа с сайта (например: <code>ARZ-123456</code>) или используйте /profile.",
+    )
+
+
+def _run_profit_calc(bot: TelegramBot, chat_id: int, raw: str):
+    parts = raw.strip().split()
+    if len(parts) < 2:
+        bot.send_message(chat_id, "Укажите две суммы через пробел: покупка и продажа (например: <code>500кк 620кк</code>).", reply_markup=bottom_menu_keyboard())
+        return
+    is_vc = any(p.lower() in ("vc", "вс", "vc$") for p in parts) or "vc" in raw.lower()
+    buy = parse_short_amount(parts[0])
+    sell = parse_short_amount(parts[1])
+    if not buy or not sell or buy <= 0 or sell <= 0:
+        bot.send_message(chat_id, "Не понял суммы. Пример: <code>500кк 620кк</code> или <code>12кк 15кк vc</code>", reply_markup=bottom_menu_keyboard())
+        return
+    cur = "VC$" if is_vc else "SA$"
+    lines = []
+    for pct, label in ((1, "ADD VIP + улучшение (1%)"), (2, "ADD VIP (2%)"), (4, "Обычная лавка (4%)")):
+        net_sell = round(sell * (1 - pct / 100))
+        prof = net_sell - buy
+        roi = round((prof / buy) * 100, 1)
+        sign = "+" if prof >= 0 else ""
+        icon_s = "🟢" if prof > 0 else "🔴"
+        lines.append(f"{icon_s} <b>{label}:</b> {sign}{fmt_compact(prof)} {cur} (ROI {sign}{roi}%)")
+    bot.send_message(
+        chat_id,
+        f"🧮 <b>Расчёт перекупа ({fmt_compact(buy)} → {fmt_compact(sell)} {cur})</b>\n\n"
+        f"<blockquote>" + "\n".join(lines) + "</blockquote>",
+        reply_markup=bottom_menu_keyboard(),
     )
 
 
@@ -1760,6 +1865,22 @@ def handle_callback(bot: TelegramBot, cb: dict):
         USER_FLOW.pop(tg_id, None)
         bot.answer_callback(cb_id)
         _run_price_lookup(bot, chat_id, q)
+        return
+
+    if data == "profile:nick":
+        bot.answer_callback(cb_id)
+        USER_FLOW[tg_id] = {"step": "change_nick"}
+        bot.send_message(chat_id, "✏️ Введите ваш новый игровой <b>RP-никнейм</b> (например: <code>Connor_Vercetti</code>):")
+        return
+
+    if data == "profile:discord":
+        bot.answer_callback(cb_id)
+        USER_FLOW[tg_id] = {"step": "link_discord"}
+        bot.send_message(
+            chat_id,
+            "🔗 Введите ваш <b>Discord username</b> (например: <code>dimasikdev</code>).\n"
+            "Бот привяжет аккаунт и сразу выдаст ваши VIP / Проверенный / 100+ роли на сервере!",
+        )
         return
 
     if data == "sniper:add":
