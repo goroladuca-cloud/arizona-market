@@ -209,6 +209,15 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_discord (
+                tg_id TEXT PRIMARY KEY,
+                discord_handle TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
         # Safe migration for existing SQLite DBs missing meta_json
         if not _USE_PG:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(listings)").fetchall()]
@@ -433,6 +442,20 @@ def mark_payment_paid(pay_id):
                 (int(pay["amount_rub"]), now, pay["user_tg_id"]),
             )
         conn.commit()
+    # Auto-grant Discord VIP role in background if Discord handle is linked
+    if pay["purpose"] in ("vip", "vip_pro", "vip_plus"):
+        try:
+            d_handle = get_user_discord(pay["user_tg_id"])
+            if d_handle:
+                import threading
+                from discord_sync import sync_user_vip_role
+                threading.Thread(
+                    target=sync_user_vip_role,
+                    args=(d_handle, pay["purpose"]),
+                    daemon=True,
+                ).start()
+        except Exception:
+            pass
     return True, get_payment(pay["id"]), get_or_create_wallet(pay["user_tg_id"])
 
 
@@ -459,6 +482,25 @@ def set_setting(key, value):
             (key, str(value)),
         )
         conn.commit()
+
+
+def set_user_discord(tg_id, discord_handle):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO user_discord (tg_id, discord_handle, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(tg_id) DO UPDATE SET discord_handle = excluded.discord_handle, updated_at = excluded.updated_at",
+            (str(tg_id), (discord_handle or "").strip(), now),
+        )
+        conn.commit()
+
+
+def get_user_discord(tg_id):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute("SELECT discord_handle FROM user_discord WHERE tg_id = ?", (str(tg_id),)).fetchone()
+        return row["discord_handle"] if row else ""
 
 
 # ==================== SHARED LISTINGS (BOT <-> SITE) ====================
