@@ -58,8 +58,10 @@ from discord_sync import (
     grant_elite_seller_role,
     grant_verified_seller_role,
     handle_discord_interaction,
+    log_to_discord_admin,
     publish_auction_to_discord,
     publish_listing_to_discord,
+    start_discord_automation_loop,
     sync_user_vip_role,
     verify_discord_signature,
 )
@@ -826,6 +828,12 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                 ds_handle = get_user_discord(tg_id)
                 if ds_handle:
                     ok_e, elite_msg = grant_elite_seller_role(ds_handle)
+                if just_100:
+                    log_to_discord_admin(
+                        "🏆 Новый Элитный продавец (100+ сделок)",
+                        f"Продавец TG ID `{tg_id}` (Discord: `{ds_handle or 'не привязан'}`) достиг **100 выполненных сделок** и получил доступ в Закрытый клуб!",
+                        color=0xF59E0B,
+                    )
                 if just_100 and tg_id.isdigit():
                     notify_telegram_user(
                         tg_id,
@@ -1041,7 +1049,8 @@ def configure_telegram_bot():
 
 if __name__ == "__main__":
     threading.Thread(target=configure_telegram_bot, daemon=True).start()
-    # Auto-posting scheduler disabled per user request (manual /postnews & listing share only)
+    start_discord_automation_loop()
+    # Telegram channel auto-posting scheduler disabled per user request (manual /postnews & listing share only)
 
     with ReusableHTTPServer((HOST, PORT), ArizonaHandler) as httpd:
         cfg = get_bot_config()
