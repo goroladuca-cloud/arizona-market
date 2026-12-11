@@ -19,6 +19,7 @@ from db import (
     cancel_auth_session,
     confirm_auth_session,
     create_db_listing,
+    create_price_alert,
     delete_db_listing,
     get_auth_session,
     get_or_create_wallet,
@@ -26,6 +27,7 @@ from db import (
     get_user_by_tg_id,
     init_db,
     list_db_listings,
+    list_price_alerts,
     list_user_db_listings,
     list_user_payments,
     load_env_file,
@@ -536,6 +538,45 @@ def handle_message(bot: TelegramBot, msg: dict):
             chat_id,
             "<b>Подача объявления</b>\n\nВыберите категорию товара:",
             reply_markup=post_category_keyboard(),
+        )
+        return
+
+    # /sniper [предмет] [макс_цена_SA$] — алерты на новые лоты
+    if text.startswith("/sniper"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            alerts = list_price_alerts(tg_id)
+            if not alerts:
+                bot.send_message(
+                    chat_id,
+                    "🎯 <b>Снайпер ЦР / АБ</b>\n\n"
+                    "У вас пока нет активных отслеживаний.\n"
+                    "Добавьте фильтр командой:\n"
+                    "<code>/sniper Магический шар 1500000000</code>\n"
+                    "или настройте в разделе «Сохранённые» на сайте.",
+                )
+            else:
+                lines = ["🎯 <b>Ваши активные Снайпер-фильтры:</b>\n"]
+                for al in alerts:
+                    cap = f"до {int(al['max_price']):,} {al['currency']}".replace(",", " ") if al["max_price"] else "любая цена"
+                    lines.append(f"• <b>{al['query']}</b> ({al['server_id'].upper()}, {cap})")
+                lines.append("\nУправлять фильтрами можно на сайте в разделе «Сохранённые».")
+                bot.send_message(chat_id, "\n".join(lines))
+            return
+        raw_arg = parts[1].strip()
+        tokens = raw_arg.split()
+        max_p = 0
+        if len(tokens) >= 2 and tokens[-1].replace(" ", "").isdigit():
+            max_p = int(tokens[-1])
+            q = " ".join(tokens[:-1]).strip()
+        else:
+            q = raw_arg
+        create_price_alert(tg_id, q, server_id="all", max_price=max_p, currency="SA$")
+        cap_txt = f"до <b>{max_p:,} SA$</b>".replace(",", " ") if max_p else "по любой цене"
+        bot.send_message(
+            chat_id,
+            f"✅ <b>Снайпер включён!</b>\n\nПредмет: <b>{q}</b>\nПорог: {cap_txt}\n"
+            f"Как только на площадке появится подходящий лот, я сразу пришлю уведомление сюда.",
         )
         return
 
