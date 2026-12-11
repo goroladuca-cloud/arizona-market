@@ -144,7 +144,11 @@ export function renderTopbar() {
       ${
         state.user
           ? `<button class="user-pill" data-action="nav" data-view="my-listings" title="Личный кабинет">
-               <span class="user-avatar">${escapeHtml(state.user.nick[0].toUpperCase())}</span>
+               ${
+                 state.user.avatar
+                   ? `<img src="${escapeHtml(state.user.avatar)}" alt="" class="user-avatar" style="object-fit:cover" />`
+                   : `<span class="user-avatar">${escapeHtml(state.user.nick[0].toUpperCase())}</span>`
+               }
                <span>${escapeHtml(state.user.nick)}</span>
                ${state.subscription ? `<span class="badge ${state.subscription.tier === 'vip_plus' ? 'badge-vip-plus' : state.subscription.tier === 'vip_pro' ? 'badge-vip-pro' : 'badge-vip'}">${getTierBadgeLabel(state.subscription.tier)}</span>` : ''}
              </button>`
@@ -824,7 +828,11 @@ export function renderMyListingsView() {
   return `
     <section class="profile-header-card">
       <div class="profile-identity">
-        <div class="profile-avatar-lg">${escapeHtml(state.user.nick[0].toUpperCase())}</div>
+        ${
+          state.user.avatar
+            ? `<img src="${escapeHtml(state.user.avatar)}" alt="" class="profile-avatar-lg" style="object-fit:cover" />`
+            : `<div class="profile-avatar-lg">${escapeHtml(state.user.nick[0].toUpperCase())}</div>`
+        }
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <h1 style="font-family:var(--font-display);font-size:20px">${escapeHtml(state.user.nick)}</h1>
@@ -978,27 +986,103 @@ export function renderMyListingsView() {
             </div>
           `
           : `
-            <div class="panel" style="max-width:560px">
-              <div class="panel-header">
-                <div class="panel-title">Данные аккаунта</div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
+              <div class="panel">
+                <div class="panel-header">
+                  <div class="panel-title">Основные данные и аватар</div>
+                </div>
+                <form id="profile-settings-form" style="display:flex;flex-direction:column;gap:12px">
+                  <div style="display:flex;align-items:center;gap:14px">
+                    ${
+                      state.user.avatar
+                        ? `<img src="${escapeHtml(state.user.avatar)}" alt="" class="profile-avatar-lg" style="object-fit:cover" />`
+                        : `<div class="profile-avatar-lg">${escapeHtml(state.user.nick[0].toUpperCase())}</div>`
+                    }
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <input type="file" id="prof-avatar-file" accept="image/*" class="hidden" />
+                      <button type="button" class="btn btn-secondary btn-sm" data-action="pick-profile-avatar">Загрузить аватар</button>
+                      ${state.user.avatar ? '<button type="button" class="btn btn-ghost btn-sm" data-action="remove-profile-avatar">Удалить</button>' : ''}
+                    </div>
+                  </div>
+
+                  <div class="filter-group">
+                    <label class="filter-label">Игровой RP-никнейм</label>
+                    <input type="text" id="prof-nick" class="field-input" value="${escapeHtml(state.user.nick)}" required />
+                  </div>
+
+                  <div class="form-grid-2">
+                    <div class="filter-group">
+                      <label class="filter-label">Основной сервер (01–33)</label>
+                      <select id="prof-server" class="field-select">${serverOpts}</select>
+                    </div>
+                    <div class="filter-group">
+                      <label class="filter-label">Валюта по умолчанию</label>
+                      <select id="prof-currency" class="field-select">
+                        <option value="SA$" ${state.currency === 'SA$' ? 'selected' : ''}>SA$ (вирты сервера)</option>
+                        <option value="VC$" ${state.currency === 'VC$' ? 'selected' : ''}>VC$ (Vice City)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="form-grid-2">
+                    <div class="filter-group">
+                      <label class="filter-label">Discord (необязательно)</label>
+                      <input type="text" id="prof-discord" class="field-input" placeholder="username" value="${escapeHtml(state.user.discord || '')}" />
+                    </div>
+                    <div class="filter-group">
+                      <label class="filter-label">VK (необязательно)</label>
+                      <input type="text" id="prof-vk" class="field-input" placeholder="vk.com/id..." value="${escapeHtml(state.user.vk || '')}" />
+                    </div>
+                  </div>
+
+                  <div class="filter-group">
+                    <label class="filter-label">О себе (видно покупателям)</label>
+                    <textarea id="prof-bio" class="field-textarea" placeholder="Например: Торгую на ЦР и Vice City, отвечаю быстро.">${escapeHtml(state.user.bio || '')}</textarea>
+                  </div>
+
+                  <label class="toggle-row">
+                    <span>Показывать мой Telegram (${escapeHtml(state.user.tg)}) в лотах</span>
+                    <input type="checkbox" id="prof-show-tg" ${state.user.showTg !== false ? 'checked' : ''} />
+                  </label>
+
+                  <label class="toggle-row">
+                    <span>По умолчанию готов к передаче на Vice City</span>
+                    <input type="checkbox" id="prof-default-vc" ${state.user.defaultVc !== false ? 'checked' : ''} />
+                  </label>
+
+                  <label class="toggle-row">
+                    <span>Уведомления о чатах в @arizona_market_auth_bot</span>
+                    <input type="checkbox" id="prof-notify-chats" ${state.user.notifyChats !== false ? 'checked' : ''} />
+                  </label>
+
+                  <label class="toggle-row">
+                    <span>Уведомления о сохранённых поисках в Telegram</span>
+                    <input type="checkbox" id="prof-notify-searches" ${state.user.notifySearches !== false ? 'checked' : ''} />
+                  </label>
+
+                  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+                    <button type="submit" class="btn btn-primary">Сохранить настройки</button>
+                  </div>
+                </form>
               </div>
-              <form id="profile-settings-form" style="display:flex;flex-direction:column;gap:12px">
-                <div class="filter-group">
-                  <label class="filter-label">Игровой RP-никнейм</label>
-                  <input type="text" id="prof-nick" class="field-input" value="${escapeHtml(state.user.nick)}" required />
+
+              <div class="panel" style="align-self:start;display:flex;flex-direction:column;gap:12px">
+                <div class="panel-header" style="margin-bottom:0">
+                  <div class="panel-title">Безопасность и аккаунт</div>
                 </div>
-                <div class="filter-group">
-                  <label class="filter-label">Основной сервер (01–33)</label>
-                  <select id="prof-server" class="field-select">${serverOpts}</select>
+                <div class="spec-box">
+                  <div class="spec-key">Привязанный Telegram</div>
+                  <div class="spec-val">${escapeHtml(state.user.tg)} (ID: ${escapeHtml(state.user.tgId || '—')})</div>
                 </div>
-                <div class="filter-group">
-                  <label class="filter-label">О себе (видно покупателям)</label>
-                  <textarea id="prof-bio" class="field-textarea" placeholder="Например: Торгую на ЦР и Vice City, отвечаю быстро.">${escapeHtml(state.user.bio || '')}</textarea>
+                <div class="spec-box">
+                  <div class="spec-key">Дата регистрации</div>
+                  <div class="spec-val">${escapeHtml(state.user.joined)}</div>
                 </div>
-                <div style="display:flex;justify-content:flex-end">
-                  <button type="submit" class="btn btn-primary">Сохранить изменения</button>
+                <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
+                  <a href="https://t.me/arizona_market_auth_bot" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Открыть бота @arizona_market_auth_bot</a>
+                  <button type="button" class="btn btn-danger btn-sm" data-action="logout">Выйти из аккаунта</button>
                 </div>
-              </form>
+              </div>
             </div>
           `
     }
