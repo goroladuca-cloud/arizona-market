@@ -1649,8 +1649,13 @@ def handle_callback(bot: TelegramBot, cb: dict):
         bot.answer_callback(cb_id)
         bot.send_message(
             chat_id,
-            "<b>Магазин Arizona RP Market</b>\n\n"
-            "<blockquote>Выберите тариф VIP или пополнение баланса.</blockquote>",
+            "<b>💎 Магазин VIP Arizona RP Market</b>\n\n"
+            "<blockquote>"
+            "⭐ <b>VIP (199 ₽)</b> — роль в Discord + VIP-лоты, 5 снайперов, +55 ₽ за реферала\n"
+            "🔥 <b>VIP Pro (449 ₽)</b> — роль VIP Pro + инсайды VC, 15 снайперов, ×1.5 XP, +60 ₽ за реферала\n"
+            "💎 <b>VIP Plus (899 ₽)</b> — закреп в ТОП, безлимит снайперов, ×2 рефералы (+100 ₽), ×2 XP и приоритет в тикетах поддержки!"
+            "</blockquote>\n\n"
+            "Выберите тариф (оплата через CryptoBot СБП/USDT или Telegram Stars ⭐):",
             reply_markup=shop_items_keyboard(),
         )
         return
