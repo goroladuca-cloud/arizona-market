@@ -1,2 +1,4 @@
 # Optional PostgreSQL driver for Supabase persistent storage on Render
 psycopg[binary]>=3.2.0
+# Ed25519 signature verification for Discord Interactions Webhook
+PyNaCl>=1.5.0
