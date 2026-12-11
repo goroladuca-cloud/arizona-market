@@ -211,6 +211,22 @@ def server_keyboard():
     }
 
 
+def bottom_menu_keyboard():
+    """Persistent bottom ReplyKeyboard so users just tap buttons without typing commands."""
+    return {
+        "keyboard": [
+            [{"text": "➕ Подать лот"}, {"text": "🔎 Поиск на рынке"}],
+            [{"text": "💰 Подбор под бюджет"}, {"text": "🎯 Снайпер цен"}],
+            [{"text": "📊 Цены Vice City"}, {"text": "💎 Кошелёк и VIP"}],
+            [{"text": "🛡️ Верификация ✅"}, {"text": "🎁 Рефералы"}],
+            [{"text": "📈 Моя сводка"}, {"text": "👤 Профиль"}],
+            [{"text": "🌐 Сайт и Discord"}],
+        ],
+        "resize_keyboard": True,
+        "is_persistent": True,
+    }
+
+
 def main_menu_keyboard():
     return {
         "inline_keyboard": [
@@ -550,9 +566,195 @@ def handle_message(bot: TelegramBot, msg: dict):
                 f"Игрок: <b>{user['rp_nick']}</b>\n"
                 f"Сервер: <b>{srv_name}</b>"
                 f"</blockquote>\n\n"
-                f"Для входа на сайт отправьте сюда код вида <code>ARZ-123456</code> или перейдите по кнопке ниже.",
-                reply_markup=main_menu_keyboard(),
+                f"Пользуйтесь удобными кнопками меню внизу 👇 или отправьте код входа с сайта (<code>ARZ-123456</code>).",
+                reply_markup=bottom_menu_keyboard(),
             )
+        return
+
+    # ==================== PERSISTENT BOTTOM MENU BUTTON HANDLERS ====================
+    if text == "➕ Подать лот":
+        USER_FLOW[tg_id] = {"step": "post_category"}
+        bot.send_message(
+            chat_id,
+            "<b>➕ Подать объявление на Arizona RP Market</b>\n\nВыберите категорию товара:",
+            reply_markup=post_category_keyboard(),
+        )
+        return
+
+    if text == "🔎 Поиск на рынке":
+        USER_FLOW[tg_id] = {"step": "search_query"}
+        send_market_feed(bot, chat_id)
+        bot.send_message(
+            chat_id,
+            "🔎 <b>Поиск по названию:</b> просто напишите сюда слово (например: <code>кирка</code>, <code>шар</code>, <code>brabus</code>):",
+            reply_markup=bottom_menu_keyboard(),
+        )
+        return
+
+    if text == "💰 Подбор под бюджет":
+        USER_FLOW[tg_id] = {"step": "budget_input"}
+        bot.send_message(
+            chat_id,
+            "💰 <b>Подбор лотов под бюджет</b>\n\nВыберите быстрый бюджет кнопкой ниже или просто напишите свою сумму (например: <code>500кк</code> или <code>15кк vc</code>):",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "100кк SA$", "callback_data": "budget:100kk"},
+                        {"text": "500кк SA$", "callback_data": "budget:500kk"},
+                    ],
+                    [
+                        {"text": "1ккк SA$", "callback_data": "budget:1kkk"},
+                        {"text": "15кк VC$", "callback_data": "budget:15kkvc"},
+                    ],
+                ]
+            },
+        )
+        return
+
+    if text == "🎯 Снайпер цен":
+        USER_FLOW.pop(tg_id, None)
+        alerts = list_price_alerts(tg_id)
+        al_lines = "\n".join(
+            f"• <b>{a['query']}</b> (до {fmt_compact(a['max_price'])} {a['currency']})" if int(a.get("max_price") or 0) > 0 else f"• <b>{a['query']}</b> (любая цена)"
+            for a in alerts[:10]
+        )
+        bot.send_message(
+            chat_id,
+            f"🎯 <b>Снайпер ЦР / АБ</b>\n\n"
+            f"Как только на сайте появится нужный лот — бот мгновенно пришлёт вам уведомление!\n\n"
+            f"<blockquote>{al_lines or 'У вас пока нет активных отслеживаний.'}</blockquote>",
+            reply_markup={
+                "inline_keyboard": [
+                    [{"text": "➕ Добавить отслеживание", "callback_data": "sniper:add"}],
+                ]
+            },
+        )
+        return
+
+    if text == "📊 Цены Vice City":
+        USER_FLOW[tg_id] = {"step": "price_query"}
+        top_lines = "\n".join(
+            f"• <b>{name}</b> — {fmt_compact(vc)} VC$ (~{fmt_compact(vc * DEFAULT_VC_RATE)} SA$)"
+            for name, vc, _ in PRICES_DB[:7]
+        )
+        bot.send_message(
+            chat_id,
+            f"📊 <b>Средние цены Arizona RP (Vice City)</b>\n\n"
+            f"<blockquote>{top_lines}</blockquote>\n\n"
+            f"Нажмите популярный товар ниже или просто напишите название предмета:",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "Супер-кирка", "callback_data": "qprice:кирка"},
+                        {"text": "Маг. шар", "callback_data": "qprice:шар"},
+                    ],
+                    [
+                        {"text": "ADD VIP", "callback_data": "qprice:add"},
+                        {"text": "Brabus 700", "callback_data": "qprice:brabus"},
+                    ],
+                    [
+                        {"text": "Видеокарта", "callback_data": "qprice:видеокарта"},
+                        {"text": "Нимб", "callback_data": "qprice:нимб"},
+                    ],
+                ]
+            },
+        )
+        return
+
+    if text == "💎 Кошелёк и VIP":
+        USER_FLOW.pop(tg_id, None)
+        send_wallet_summary(bot, chat_id, tg_id)
+        return
+
+    if text == "🛡️ Верификация ✅":
+        sp = get_seller_profile(tg_id)
+        deals = int(sp.get("deals_count", 0))
+        if sp.get("verified"):
+            USER_FLOW.pop(tg_id, None)
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Вы верифицированный продавец!</b>\n\n"
+                f"📊 Выполнено сделок: <b>{deals} / 100</b>\n"
+                f"{'🏆 У вас открыта роль Элитный продавец (100+) и секретный канал в Discord!' if deals >= 100 else f'До роли 🏆 Элитный продавец и секретного Discord-канала осталось: <b>{max(0, 100 - deals)} сделок</b>.'}",
+                reply_markup=bottom_menu_keyboard(),
+            )
+        else:
+            USER_FLOW[tg_id] = {"step": "verify_proof"}
+            bot.send_message(
+                chat_id,
+                "🛡️ <b>Верификация продавца ✅</b>\n\n"
+                "Просто отправьте сюда <b>фото/скриншот из игры с /stats + /time</b>.\n"
+                "После проверки вы получите галочку <b>✅ Проверенный продавец</b> на сайте и роль в Discord!",
+                reply_markup=bottom_menu_keyboard(),
+            )
+        return
+
+    if text == "🎁 Рефералы":
+        USER_FLOW.pop(tg_id, None)
+        stats = get_referral_stats(tg_id)
+        bot_u = os.environ.get("TELEGRAM_BOT_USERNAME", "arizona_market_auth_bot").strip().lstrip("@")
+        bot.send_message(
+            chat_id,
+            f"🎁 <b>Реферальная программа (+50 ₽ за друга)</b>\n\n"
+            f"<blockquote>"
+            f"👥 Приглашено: <b>{stats['invited']}</b>\n"
+            f"✅ Активных: <b>{stats['rewarded']}</b>\n"
+            f"💰 Заработано: <b>{stats['earned_rub']} ₽</b>"
+            f"</blockquote>\n\n"
+            f"🔗 Ссылка на бота:\n<code>https://t.me/{bot_u}?start=ref_{tg_id}</code>\n\n"
+            f"🌐 Ссылка на сайт:\n<code>{SITE_URL}/?ref={tg_id}</code>",
+            reply_markup=bottom_menu_keyboard(),
+        )
+        return
+
+    if text == "📈 Моя сводка":
+        USER_FLOW.pop(tg_id, None)
+        _send_seller_digest(bot, chat_id, tg_id, user)
+        return
+
+    if text == "👤 Профиль":
+        USER_FLOW.pop(tg_id, None)
+        if not user:
+            start_registration(bot, chat_id, tg_id)
+            return
+        srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"])
+        sp = get_seller_profile(tg_id)
+        bot.send_message(
+            chat_id,
+            f"👤 <b>Ваш профиль Arizona RP Market</b>\n\n"
+            f"<blockquote>"
+            f"Ник: <b>{user['rp_nick']}</b> {'✅' if sp.get('verified') else ''}\n"
+            f"Сервер: <b>{srv_name}</b>\n"
+            f"Сделок: <b>{sp.get('deals_count', 0)} / 100</b>"
+            f"</blockquote>",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "📦 Мои лоты", "callback_data": "menu:my"},
+                        {"text": "🌐 Сменить сервер", "callback_data": "profile:server"},
+                    ],
+                    [{"text": "🌐 Открыть личный кабинет на сайте", "url": SITE_URL}],
+                ]
+            },
+        )
+        return
+
+    if text == "🌐 Сайт и Discord":
+        USER_FLOW.pop(tg_id, None)
+        bot.send_message(
+            chat_id,
+            "<b>🌐 Официальные ресурсы Arizona RP Market</b>\n\n"
+            "• Торговая площадка (33 сервера + Vice City)\n"
+            "• Discord-сервер с авто-лотами, VIP-зоной и поддержкой\n"
+            "• Telegram-канал с новостями",
+            reply_markup={
+                "inline_keyboard": [
+                    [{"text": "🌐 Открыть сайт Arizona RP Market", "url": SITE_URL}],
+                    [{"text": "💬 Вступить в Discord-сервер", "url": "https://discord.gg/H644ffP2Dt"}],
+                    [{"text": "📢 Telegram-канал новостей", "url": "https://t.me/arizona_rp_market_news"}],
+                ]
+            },
+        )
         return
 
     # /price <query>
@@ -929,9 +1131,45 @@ def handle_message(bot: TelegramBot, msg: dict):
         bot.send_message(chat_id, f"✅ Основной сервер изменён на <b>{SERVERS_MAP[srv]}</b>")
         return
 
-    # Check if user is in registration flow
+    # Check if user is in registration / interactive button flow
     flow = USER_FLOW.get(tg_id)
     if flow:
+        if flow["step"] == "search_query":
+            USER_FLOW.pop(tg_id, None)
+            send_market_feed(bot, chat_id, query=text)
+            return
+
+        if flow["step"] == "budget_input":
+            USER_FLOW.pop(tg_id, None)
+            _run_budget_search(bot, chat_id, text)
+            return
+
+        if flow["step"] == "price_query":
+            USER_FLOW.pop(tg_id, None)
+            _run_price_lookup(bot, chat_id, text)
+            return
+
+        if flow["step"] == "sniper_query":
+            flow["query"] = text[:60]
+            flow["step"] = "sniper_max"
+            bot.send_message(
+                chat_id,
+                f"🎯 Предмет: <b>{flow['query']}</b>\nУкажите максимальную цену (например <code>500кк</code>) или отправьте <code>0</code> для любой цены:",
+            )
+            return
+
+        if flow["step"] == "sniper_max":
+            max_p = parse_short_amount(text) or 0
+            create_price_alert(tg_id=str(tg_id), query=flow["query"], server_id="all", max_price=max_p, currency="SA$")
+            USER_FLOW.pop(tg_id, None)
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Снайпер настроен!</b>\nОтслеживаем: <b>{flow['query']}</b>"
+                + (f" до <b>{fmt_compact(max_p)} SA$</b>." if max_p > 0 else " (любая цена)."),
+                reply_markup=bottom_menu_keyboard(),
+            )
+            return
+
         if flow["step"] == "post_title":
             if len(text) < 3 or len(text) > 90:
                 bot.send_message(chat_id, "Название должно быть от 3 до 90 символов. Попробуйте снова:")
@@ -1001,7 +1239,8 @@ def handle_message(bot: TelegramBot, msg: dict):
             USER_FLOW.pop(tg_id, None)
             bot.send_message(
                 chat_id,
-                f"🎉 Регистрация завершена!\nНик: <b>{saved_user['rp_nick']}</b>\nСервер: <b>{SERVERS_MAP[srv]}</b>",
+                f"🎉 <b>Регистрация завершена!</b>\nНик: <b>{saved_user['rp_nick']}</b>\nСервер: <b>{SERVERS_MAP[srv]}</b>\n\nПользуйтесь удобными кнопками меню внизу 👇",
+                reply_markup=bottom_menu_keyboard(),
             )
             if pending_code:
                 prompt_code_confirmation(bot, chat_id, saved_user, pending_code)
@@ -1020,6 +1259,59 @@ def handle_message(bot: TelegramBot, msg: dict):
     bot.send_message(
         chat_id,
         "Отправьте код входа с сайта (например: <code>ARZ-123456</code>) или используйте /profile.",
+    )
+
+
+def _run_price_lookup(bot: TelegramBot, chat_id: int, raw_q: str):
+    q = raw_q.strip().lower()
+    hits = [item for item in PRICES_DB if q in item[0].lower()]
+    if not hits:
+        bot.send_message(
+            chat_id,
+            f"По запросу <code>{raw_q.strip()}</code> ничего не найдено. Попробуйте: <code>кирка</code>, <code>шар</code>, <code>add</code>, <code>brabus</code>, <code>видеокарта</code>.",
+            reply_markup=bottom_menu_keyboard(),
+        )
+        return
+    lines = "\n".join(
+        f"• <b>{name}</b>\n  Средняя: <b>{fmt_compact(vc)} VC$</b> (~{fmt_compact(vc * DEFAULT_VC_RATE)} SA$)\n  Коридор: {rng}"
+        for name, vc, rng in hits[:6]
+    )
+    bot.send_message(
+        chat_id,
+        f"📊 <b>Результаты по «{raw_q.strip()}»</b>\n\n<blockquote>{lines}</blockquote>",
+        reply_markup=bottom_menu_keyboard(),
+    )
+
+
+def _run_budget_search(bot: TelegramBot, chat_id: int, raw_text: str):
+    parts = raw_text.strip().split()
+    raw_amt = parts[0] if parts else raw_text
+    is_vc = any(p.lower() in ("vc", "вс", "vc$") for p in parts) or "vc" in raw_amt.lower()
+    amt = parse_short_amount(raw_amt)
+    if not amt or amt <= 0:
+        bot.send_message(chat_id, "Не понял бюджет. Пример: <code>500кк</code> или <code>15кк vc</code>", reply_markup=bottom_menu_keyboard())
+        return
+    budget_sa = amt * DEFAULT_VC_RATE if is_vc else amt
+    lots = list_db_listings(limit=80)
+    matched = [l for l in lots if 0 < int(l.get("price_sa") or 0) <= budget_sa]
+    matched.sort(key=lambda x: int(x.get("price_sa") or 0), reverse=True)
+    lines = []
+    for l in matched[:5]:
+        s_name = SERVERS_MAP.get(str(l.get("server_id")), str(l.get("server_id")))
+        lines.append(f"• <b>{l['title']}</b> — <b>{fmt_compact(l['price_sa'])} SA$</b> ({s_name})\n  Продавец: {l['seller_nick']} {l.get('seller_tg', '')}")
+    if not lines:
+        budget_vc = round(budget_sa / DEFAULT_VC_RATE)
+        vc_hits = [p for p in PRICES_DB if p[1] <= budget_vc]
+        vc_hits.sort(key=lambda x: x[1], reverse=True)
+        for name, vc, _ in vc_hits[:5]:
+            lines.append(f"• <b>{name}</b> — ~<b>{fmt_compact(vc)} VC$</b> (~{fmt_compact(vc * DEFAULT_VC_RATE)} SA$)")
+        header = f"💰 <b>Лучшие ориентиры рынка под бюджет {fmt_compact(budget_sa)} SA$:</b>"
+    else:
+        header = f"💰 <b>Топ-5 лотов под бюджет {fmt_compact(budget_sa)} SA$:</b>"
+    bot.send_message(
+        chat_id,
+        f"{header}\n\n<blockquote>" + ("\n".join(lines) if lines else "Повысьте бюджет — минимальные цены от ~50кк SA$.") + f"</blockquote>\n\n🌐 Все лоты: {SITE_URL}",
+        reply_markup=bottom_menu_keyboard(),
     )
 
 
@@ -1361,7 +1653,8 @@ def handle_callback(bot: TelegramBot, cb: dict):
         bot.answer_callback(cb_id, f"Выбран сервер {SERVERS_MAP.get(srv, srv)}")
         bot.send_message(
             chat_id,
-            f"🎉 Регистрация завершена!\nНик: <b>{saved_user['rp_nick']}</b>\nСервер: <b>{SERVERS_MAP.get(srv, srv)}</b>",
+            f"🎉 <b>Регистрация завершена!</b>\nНик: <b>{saved_user['rp_nick']}</b>\nСервер: <b>{SERVERS_MAP.get(srv, srv)}</b>\n\nПользуйтесь удобными кнопками меню внизу 👇",
+            reply_markup=bottom_menu_keyboard(),
         )
         if pending_code:
             prompt_code_confirmation(bot, chat_id, saved_user, pending_code)
@@ -1383,6 +1676,7 @@ def handle_callback(bot: TelegramBot, cb: dict):
                 chat_id,
                 f"✅ <b>Вход на Arizona Market подтверждён!</b>\n"
                 f"Вернитесь на сайт — вы уже авторизованы как <b>{user['rp_nick']}</b>.",
+                reply_markup=bottom_menu_keyboard(),
             )
         else:
             bot.send_message(chat_id, f"⚠️ {message}")
@@ -1436,6 +1730,26 @@ def handle_callback(bot: TelegramBot, cb: dict):
                 "Отправьте сюда <b>фото/скриншот из игры с /stats + /time</b>.\n"
                 "После проверки вам выдадут галочку ✅ на сайте и роль в Discord!",
             )
+        return
+
+    if data.startswith("budget:"):
+        preset = data.split(":", 1)[1]
+        USER_FLOW.pop(tg_id, None)
+        bot.answer_callback(cb_id, "Подбираем лоты...")
+        _run_budget_search(bot, chat_id, preset)
+        return
+
+    if data.startswith("qprice:"):
+        q = data.split(":", 1)[1]
+        USER_FLOW.pop(tg_id, None)
+        bot.answer_callback(cb_id)
+        _run_price_lookup(bot, chat_id, q)
+        return
+
+    if data == "sniper:add":
+        bot.answer_callback(cb_id)
+        USER_FLOW[tg_id] = {"step": "sniper_query"}
+        bot.send_message(chat_id, "🎯 Введите название предмета для отслеживания (например: <code>Магический шар</code> или <code>Brabus 700</code>):")
         return
 
     if data == "menu:budget":
