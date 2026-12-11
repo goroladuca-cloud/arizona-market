@@ -375,6 +375,14 @@ def _init_db_tables():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS discord_welcomed (
+                user_discord_id TEXT PRIMARY KEY,
+                welcomed_at INTEGER NOT NULL
+            )
+            """
+        )
         # Safe migration for existing SQLite DBs missing meta_json
         if not _USE_PG:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(listings)").fetchall()]
@@ -1669,6 +1677,24 @@ def finish_discord_giveaway(gw_id):
     gwd = dict(gw)
     gwd["status"] = "finished"
     return gwd, winners
+
+
+def mark_discord_welcomed(user_discord_id):
+    """Returns True if this user was NOT welded before (newly marked)."""
+    init_db()
+    uid = str(user_discord_id)
+    now = int(time.time())
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT user_discord_id FROM discord_welcomed WHERE user_discord_id = ?", (uid,)
+        ).fetchone()
+        if exists:
+            return False
+        conn.execute(
+            "INSERT INTO discord_welcomed (user_discord_id, welcomed_at) VALUES (?, ?)", (uid, now)
+        )
+        conn.commit()
+    return True
 
 
 def load_env_file():
