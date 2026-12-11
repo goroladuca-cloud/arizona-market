@@ -218,6 +218,78 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS price_offers (
+                id TEXT PRIMARY KEY,
+                listing_id TEXT NOT NULL,
+                listing_title TEXT NOT NULL,
+                seller_tg_id TEXT NOT NULL,
+                seller_nick TEXT NOT NULL,
+                buyer_tg_id TEXT NOT NULL,
+                buyer_nick TEXT NOT NULL,
+                buyer_tg TEXT NOT NULL DEFAULT '',
+                offered_price BIGINT NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'SA$',
+                comment TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS referrals (
+                referred_tg_id TEXT PRIMARY KEY,
+                referrer_tg_id TEXT NOT NULL,
+                reward_rub INTEGER NOT NULL DEFAULT 50,
+                rewarded INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS seller_profiles (
+                tg_id TEXT PRIMARY KEY,
+                verified INTEGER NOT NULL DEFAULT 0,
+                deals_count INTEGER NOT NULL DEFAULT 0,
+                elite_granted INTEGER NOT NULL DEFAULT 0,
+                verify_status TEXT NOT NULL DEFAULT 'none',
+                verify_proof TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS support_tickets (
+                id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                user_discord_id TEXT NOT NULL,
+                user_name TEXT NOT NULL DEFAULT '',
+                topic TEXT NOT NULL DEFAULT 'Поддержка',
+                claimed_by_id TEXT NOT NULL DEFAULT '',
+                claimed_by_name TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at INTEGER NOT NULL,
+                closed_at INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS support_staff (
+                discord_id TEXT PRIMARY KEY,
+                username TEXT NOT NULL DEFAULT '',
+                closed_tickets INTEGER NOT NULL DEFAULT 0,
+                points INTEGER NOT NULL DEFAULT 0,
+                rank TEXT NOT NULL DEFAULT 'trainee',
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
         # Safe migration for existing SQLite DBs missing meta_json
         if not _USE_PG:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(listings)").fetchall()]
@@ -817,12 +889,15 @@ def check_seller_antiscam(query):
     if u_row:
         u = dict(u_row)
         w = get_or_create_wallet(u["tg_id"])
+        sp = get_seller_profile(u["tg_id"])
         user_info = {
             "rp_nick": u["rp_nick"],
             "tg_username": u["tg_username"],
             "server_id": u["server_id"],
             "created_at": u["created_at"],
             "vip_tier": w.get("vip_tier", ""),
+            "verified": bool(sp.get("verified")),
+            "deals_count": int(sp.get("deals_count", 0)),
         }
     risk = "danger" if len(rep_list) >= 2 else ("warning" if len(rep_list) == 1 else "clean")
     return {
@@ -862,11 +937,16 @@ def get_shop_data(nick):
     if u_row:
         u = dict(u_row)
         w = get_or_create_wallet(u["tg_id"])
+        sp = get_seller_profile(u["tg_id"])
         seller = {
+            "tg_id": str(u["tg_id"]),
             "nick": u["rp_nick"] or u["tg_first_name"] or nick,
             "tg_username": u["tg_username"],
             "server_id": u["server_id"],
             "vip_tier": w.get("vip_tier", ""),
+            "verified": bool(sp.get("verified")),
+            "deals_count": int(sp.get("deals_count", 0)),
+            "elite": int(sp.get("deals_count", 0)) >= 100,
             "created_at": u["created_at"],
         }
     elif listings:
@@ -883,6 +963,347 @@ def get_shop_data(nick):
         "listings": [dict(r) for r in listings],
         "auctions": [dict(a) for a in auctions],
         "reports_count": int(reps["cnt"]) if reps else 0,
+    }
+
+
+# ==================== PRICE OFFERS (1-CLICK BARGAIN) ====================
+
+def create_price_offer(
+    listing_id,
+    listing_title,
+    seller_tg_id,
+    seller_nick,
+    buyer_tg_id,
+    buyer_nick,
+    buyer_tg,
+    offered_price,
+    currency="SA$",
+    comment="",
+):
+    init_db()
+    now = int(time.time())
+    oid = f"off-{secrets.token_hex(5)}"
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO price_offers (
+                id, listing_id, listing_title, seller_tg_id, seller_nick,
+                buyer_tg_id, buyer_nick, buyer_tg, offered_price, currency,
+                comment, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            """,
+            (
+                oid,
+                str(listing_id),
+                str(listing_title)[:140],
+                str(seller_tg_id),
+                str(seller_nick)[:64],
+                str(buyer_tg_id),
+                str(buyer_nick)[:64],
+                str(buyer_tg or "")[:64],
+                int(offered_price),
+                str(currency or "SA$"),
+                str(comment or "")[:240],
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    return get_price_offer(oid)
+
+
+def get_price_offer(offer_id):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM price_offers WHERE id = ?", (str(offer_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def update_price_offer_status(offer_id, status):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE price_offers SET status = ?, updated_at = ? WHERE id = ?",
+            (str(status), now, str(offer_id)),
+        )
+        conn.commit()
+    return get_price_offer(offer_id)
+
+
+def list_user_offers(tg_id, limit=30):
+    init_db()
+    uid = str(tg_id)
+    with get_conn() as conn:
+        incoming = conn.execute(
+            "SELECT * FROM price_offers WHERE seller_tg_id = ? ORDER BY created_at DESC LIMIT ?",
+            (uid, int(limit)),
+        ).fetchall()
+        outgoing = conn.execute(
+            "SELECT * FROM price_offers WHERE buyer_tg_id = ? ORDER BY created_at DESC LIMIT ?",
+            (uid, int(limit)),
+        ).fetchall()
+    return {
+        "incoming": [dict(r) for r in incoming],
+        "outgoing": [dict(r) for r in outgoing],
+    }
+
+
+# ==================== REFERRAL SYSTEM ====================
+
+def register_referral(referred_tg_id, referrer_tg_id, reward_rub=50):
+    init_db()
+    refd = str(referred_tg_id).strip()
+    refr = str(referrer_tg_id).strip()
+    if not refd or not refr or refd == refr:
+        return False
+    now = int(time.time())
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT referred_tg_id FROM referrals WHERE referred_tg_id = ?", (refd,)
+        ).fetchone()
+        if exists:
+            return False
+        conn.execute(
+            "INSERT INTO referrals (referred_tg_id, referrer_tg_id, reward_rub, rewarded, created_at) VALUES (?, ?, ?, 0, ?)",
+            (refd, refr, int(reward_rub), now),
+        )
+        conn.commit()
+    return True
+
+
+def reward_referral_if_eligible(referred_tg_id):
+    """Pays +50 AM-rub to referrer and +25 AM-rub welcome bonus to referred user once."""
+    init_db()
+    refd = str(referred_tg_id).strip()
+    if not refd:
+        return None
+    now = int(time.time())
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM referrals WHERE referred_tg_id = ? AND rewarded = 0", (refd,)
+        ).fetchone()
+        if not row:
+            return None
+        r = dict(row)
+        reward = int(r.get("reward_rub") or 50)
+        welcome = 25
+        conn.execute("UPDATE referrals SET rewarded = 1 WHERE referred_tg_id = ?", (refd,))
+        conn.commit()
+    # Credit both wallets
+    w_ref = get_or_create_wallet(r["referrer_tg_id"])
+    w_new = get_or_create_wallet(refd)
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE wallets SET balance_rub = ?, updated_at = ? WHERE tg_id = ?",
+            (int(w_ref["balance_rub"]) + reward, now, str(r["referrer_tg_id"])),
+        )
+        conn.execute(
+            "UPDATE wallets SET balance_rub = ?, updated_at = ? WHERE tg_id = ?",
+            (int(w_new["balance_rub"]) + welcome, now, refd),
+        )
+        conn.commit()
+    return {
+        "referrer_tg_id": str(r["referrer_tg_id"]),
+        "referred_tg_id": refd,
+        "reward_rub": reward,
+        "welcome_rub": welcome,
+    }
+
+
+def get_referral_stats(tg_id):
+    init_db()
+    uid = str(tg_id).strip()
+    if not uid:
+        return {"code": "", "invited": 0, "rewarded": 0, "earned_rub": 0}
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT rewarded, reward_rub FROM referrals WHERE referrer_tg_id = ?", (uid,)
+        ).fetchall()
+    invited = len(rows)
+    rewarded = sum(1 for r in rows if int(r["rewarded"]) == 1)
+    earned = sum(int(r["reward_rub"]) for r in rows if int(r["rewarded"]) == 1)
+    return {
+        "code": uid,
+        "invited": invited,
+        "rewarded": rewarded,
+        "earned_rub": earned,
+    }
+
+
+# ==================== SELLER VERIFICATION & 100+ DEALS ELITE ====================
+
+def get_seller_profile(tg_id):
+    init_db()
+    uid = str(tg_id).strip()
+    if not uid:
+        return {
+            "tg_id": "",
+            "verified": 0,
+            "deals_count": 0,
+            "elite_granted": 0,
+            "verify_status": "none",
+            "verify_proof": "",
+        }
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM seller_profiles WHERE tg_id = ?", (uid,)).fetchone()
+        if row:
+            return dict(row)
+        now = int(time.time())
+        conn.execute(
+            """
+            INSERT INTO seller_profiles (tg_id, verified, deals_count, elite_granted, verify_status, verify_proof, updated_at)
+            VALUES (?, 0, 0, 0, 'none', '', ?)
+            """,
+            (uid, now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM seller_profiles WHERE tg_id = ?", (uid,)).fetchone()
+    return dict(row)
+
+
+def submit_seller_verification(tg_id, proof_url):
+    init_db()
+    uid = str(tg_id).strip()
+    get_seller_profile(uid)
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE seller_profiles SET verify_status = 'pending', verify_proof = ?, updated_at = ? WHERE tg_id = ?",
+            (str(proof_url or "")[:500], now, uid),
+        )
+        conn.commit()
+    return get_seller_profile(uid)
+
+
+def set_seller_verified(tg_id, approved: bool):
+    init_db()
+    uid = str(tg_id).strip()
+    get_seller_profile(uid)
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE seller_profiles SET verified = ?, verify_status = ?, updated_at = ? WHERE tg_id = ?",
+            (1 if approved else 0, "approved" if approved else "rejected", now, uid),
+        )
+        conn.commit()
+    return get_seller_profile(uid)
+
+
+def increment_seller_deals(tg_id, delta=1):
+    """Increments seller's completed deals count. Returns (profile, just_reached_100)."""
+    init_db()
+    uid = str(tg_id).strip()
+    sp = get_seller_profile(uid)
+    new_cnt = max(0, int(sp.get("deals_count", 0)) + int(delta))
+    was_elite = bool(sp.get("elite_granted"))
+    just_reached_100 = (new_cnt >= 100) and (not was_elite)
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE seller_profiles SET deals_count = ?, elite_granted = ?, updated_at = ? WHERE tg_id = ?",
+            (new_cnt, 1 if (was_elite or new_cnt >= 100) else 0, now, uid),
+        )
+        conn.commit()
+    return get_seller_profile(uid), just_reached_100
+
+
+# ==================== DISCORD SUPPORT TICKETS & PROMOTION SYSTEM ====================
+
+SUPPORT_RANK_THRESHOLDS = [
+    ("curator", 120, "👑 Куратор поддержки"),
+    ("senior", 50, "🎧 Старший саппорт"),
+    ("support", 15, "💬 Саппорт"),
+    ("trainee", 0, "🔰 Стажёр поддержки"),
+]
+
+
+def _calc_support_rank(closed_tickets: int) -> str:
+    for rkey, threshold, _ in SUPPORT_RANK_THRESHOLDS:
+        if closed_tickets >= threshold:
+            return rkey
+    return "trainee"
+
+
+def create_support_ticket(channel_id, user_discord_id, user_name, topic="Поддержка"):
+    init_db()
+    tid = f"tkt-{secrets.token_hex(4)}"
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO support_tickets (id, channel_id, user_discord_id, user_name, topic, status, created_at, closed_at)
+            VALUES (?, ?, ?, ?, ?, 'open', ?, 0)
+            """,
+            (tid, str(channel_id), str(user_discord_id), str(user_name)[:64], str(topic)[:120], now),
+        )
+        conn.commit()
+    return get_support_ticket_by_channel(channel_id)
+
+
+def get_support_ticket_by_channel(channel_id):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM support_tickets WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1",
+            (str(channel_id),),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def claim_support_ticket(channel_id, staff_id, staff_name):
+    init_db()
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE support_tickets SET claimed_by_id = ?, claimed_by_name = ?, status = 'claimed' WHERE channel_id = ? AND status != 'closed'",
+            (str(staff_id), str(staff_name)[:64], str(channel_id)),
+        )
+        conn.commit()
+    return get_support_ticket_by_channel(channel_id)
+
+
+def close_support_ticket(channel_id, staff_id, staff_name):
+    """Closes ticket, awards +1 closed ticket & +10 points to staff, checks promotion."""
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE support_tickets SET status = 'closed', closed_at = ? WHERE channel_id = ?",
+            (now, str(channel_id)),
+        )
+        row = conn.execute(
+            "SELECT * FROM support_staff WHERE discord_id = ?", (str(staff_id),)
+        ).fetchone()
+        if row:
+            old_rank = row["rank"]
+            new_closed = int(row["closed_tickets"]) + 1
+            new_points = int(row["points"]) + 10
+            new_rank = _calc_support_rank(new_closed)
+            conn.execute(
+                "UPDATE support_staff SET username = ?, closed_tickets = ?, points = ?, rank = ?, updated_at = ? WHERE discord_id = ?",
+                (str(staff_name)[:64], new_closed, new_points, new_rank, now, str(staff_id)),
+            )
+        else:
+            old_rank = "trainee"
+            new_closed = 1
+            new_points = 10
+            new_rank = _calc_support_rank(new_closed)
+            conn.execute(
+                "INSERT INTO support_staff (discord_id, username, closed_tickets, points, rank, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (str(staff_id), str(staff_name)[:64], new_closed, new_points, new_rank, now),
+            )
+        conn.commit()
+    promoted = new_rank if new_rank != old_rank else None
+    return {
+        "ticket": get_support_ticket_by_channel(channel_id),
+        "staff": {
+            "discord_id": str(staff_id),
+            "username": str(staff_name),
+            "closed_tickets": new_closed,
+            "points": new_points,
+            "rank": new_rank,
+        },
+        "promoted_to": promoted,
     }
 
 
