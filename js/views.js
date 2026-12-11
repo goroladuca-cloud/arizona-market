@@ -78,10 +78,8 @@ export function renderTopbar() {
   return `
     <div class="topbar-inner">
       <div class="brand" data-action="nav" data-view="catalog">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <path d="M12 2L3 20h4.2l1.8-4h6l1.8 4H21L12 2zm0 6.2L14 13h-4l2-4.8z" fill="currentColor"/>
-          </svg>
+        <div class="brand-mark">
+          <img src="./assets/logo.jpg" alt="Arizona RP Market" class="brand-avatar" />
         </div>
         <div class="brand-text">
           <span class="brand-name">ARIZONA <span class="brand-rp-tag">RP</span></span>
