@@ -283,14 +283,20 @@ def render_bot_check_html(challenge: dict, next_path: str = "/") -> str:
       margin-bottom: 18px;
     }}
     .mark {{
-      width: 34px;
-      height: 34px;
-      border-radius: 8px;
-      background: var(--accent);
-      display: grid;
-      place-items: center;
-      color: #fff;
-      font-weight: 800;
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: #0A0B0F;
+      border: 1px solid rgba(230, 46, 77, 0.35);
+      overflow: hidden;
+      flex-shrink: 0;
+    }}
+    .mark img {{
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transform: scale(1.18);
     }}
     .brand-name {{
       font-weight: 800;
@@ -388,7 +394,7 @@ def render_bot_check_html(challenge: dict, next_path: str = "/") -> str:
   <div class="card">
     <div class="brand">
       <div class="mark">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M12 2L3 20h4.2l1.8-4h6l1.8 4H21L12 2zm0 6.2L14 13h-4l2-4.8z" fill="currentColor"/></svg>
+        <img src="/assets/logo.jpg" alt="Arizona RP Market" />
       </div>
       <div>
         <div class="brand-name">ARIZONA RP MARKET</div>
