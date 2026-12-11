@@ -125,11 +125,22 @@ class TelegramBot:
             print(f"[TG Network Error] {method}: {e}")
             return None
 
-    def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None):
+    def send_message(self, chat_id: int | str, text: str, reply_markup: dict | None = None):
         payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
         if reply_markup:
             payload["reply_markup"] = reply_markup
         return self.call("sendMessage", payload, timeout=15)
+
+    def send_photo(self, chat_id: int | str, photo_url: str, caption: str, reply_markup: dict | None = None):
+        payload = {
+            "chat_id": chat_id,
+            "photo": photo_url,
+            "caption": caption[:1024],
+            "parse_mode": "HTML",
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        return self.call("sendPhoto", payload, timeout=20)
 
     def answer_callback(self, callback_id: str, text: str = ""):
         return self.call(
