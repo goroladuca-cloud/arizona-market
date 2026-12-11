@@ -1043,6 +1043,21 @@ def configure_telegram_bot():
         client = tg_bot.TelegramBot(token)
         res = client.call("setWebhook", {"url": webhook_url, "drop_pending_updates": False}, timeout=15)
         print(f"Telegram Webhook registered: {webhook_url} -> {bool(res and res.get('ok'))}")
+        # Register clean Russian menu commands for Telegram bottom-left Menu button
+        client.call("setMyCommands", {
+            "commands": [
+                {"command": "start", "description": "🏠 Главное меню и кнопки"},
+                {"command": "sell", "description": "➕ Подать объявление с фото"},
+                {"command": "search", "description": "🔎 Поиск лотов на рынке"},
+                {"command": "budget", "description": "💰 Подбор лотов под бюджет"},
+                {"command": "sniper", "description": "🎯 Снайпер цен ЦР / АБ"},
+                {"command": "price", "description": "📊 Цены Vice City"},
+                {"command": "verify", "description": "🛡️ Верификация продавца ✅"},
+                {"command": "ref", "description": "🎁 Реферальная программа (+50₽)"},
+                {"command": "digest", "description": "📈 Личная сводка продавца"},
+                {"command": "profile", "description": "👤 Мой профиль и сервер"},
+            ]
+        }, timeout=15)
     elif os.environ.get("RUN_BOT_INLINE") == "1":
         threading.Thread(target=tg_bot.main, daemon=True).start()
 
