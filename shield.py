@@ -109,6 +109,8 @@ def check_bad_bot_ua(ua: str, path: str) -> bool:
 
 def check_rate_limit(ip: str, path: str) -> tuple[bool, int]:
     """Returns (allowed, retry_after_seconds)."""
+    if path.startswith("/assets/") or path.startswith("/uploads/") or path == "/favicon.ico":
+        return True, 0
     now = time.time()
     with _LOCK:
         # Check existing ban
