@@ -42,6 +42,12 @@ import {
   renderCompareModal,
   renderPaymentModal,
   renderAuthModal,
+  renderAuctionsView,
+  renderCreateAuctionModal,
+  renderAuctionBidModal,
+  renderAntiscamView,
+  renderScamReportModal,
+  renderShopView,
 } from './views.js';
 
 const topbarEl = document.getElementById('topbar');
@@ -56,6 +62,84 @@ let authPollTimer = null;
 let paymentCtx = null;
 let paymentPollTimer = null;
 let pendingPostImages = [];
+let deferredInstallPrompt = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  state.pwaPromptReady = true;
+});
+
+async function loadAuctions() {
+  try {
+    const r = await fetch(`/api/auctions?server_id=${encodeURIComponent(state.auctionServerFilter || 'all')}`);
+    if (r.ok) {
+      const d = await r.json();
+      state.auctions = d.auctions || [];
+      notify();
+    }
+  } catch {}
+}
+
+async function loadSniperAlerts() {
+  if (!state.user?.tgId) return;
+  try {
+    const r = await fetch(`/api/alerts?tg_id=${encodeURIComponent(state.user.tgId)}`);
+    if (r.ok) {
+      const d = await r.json();
+      state.sniperAlerts = d.alerts || [];
+      notify();
+    }
+  } catch {}
+}
+
+async function loadAntiscamRecent() {
+  try {
+    const r = await fetch('/api/antiscam/recent');
+    if (r.ok) {
+      const d = await r.json();
+      state.antiscamRecent = d.reports || [];
+      notify();
+    }
+  } catch {}
+}
+
+async function openShopByNick(nick) {
+  if (!nick) return;
+  state.shopNick = nick;
+  state.view = 'shop';
+  closeModal();
+  notify();
+  try {
+    const r = await fetch(`/api/shop?nick=${encodeURIComponent(nick)}`);
+    if (r.ok) {
+      state.shopData = await r.json();
+      notify();
+    }
+  } catch {}
+}
+
+async function uploadSingleFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataUrl: reader.result, filename: file.name }),
+        });
+        const d = await res.json();
+        if (res.ok && d.url) resolve(d.url);
+        else reject(new Error(d.error || 'Ошибка загрузки'));
+      } catch (err) {
+        reject(err);
+      }
+    };
+    reader.onerror = () => reject(new Error('Ошибка чтения файла'));
+    reader.readAsDataURL(file);
+  });
+}
 
 function stopPaymentPolling() {
   if (paymentPollTimer) {
@@ -211,6 +295,9 @@ function renderModal() {
   else if (currentModal.type === 'compare') html = renderCompareModal();
   else if (currentModal.type === 'payment') html = renderPaymentModal(paymentCtx);
   else if (currentModal.type === 'auth') html = renderAuthModal(authSession);
+  else if (currentModal.type === 'create-auction') html = renderCreateAuctionModal();
+  else if (currentModal.type === 'auction-bid') html = renderAuctionBidModal(currentModal.id);
+  else if (currentModal.type === 'scam-report') html = renderScamReportModal();
 
   modalRootEl.innerHTML = html;
   modalRootEl.classList.remove('hidden');
@@ -243,6 +330,15 @@ function renderApp() {
       break;
     case 'my-listings':
       mainEl.innerHTML = renderMyListingsView();
+      break;
+    case 'auctions':
+      mainEl.innerHTML = renderAuctionsView();
+      break;
+    case 'antiscam':
+      mainEl.innerHTML = renderAntiscamView();
+      break;
+    case 'shop':
+      mainEl.innerHTML = renderShopView();
       break;
     default:
       mainEl.innerHTML = renderCatalogView();
@@ -317,7 +413,116 @@ document.addEventListener('click', (e) => {
     state.view = target.dataset.view;
     closeModal();
     notify();
+    if (state.view === 'auctions') loadAuctions();
+    else if (state.view === 'searches') loadSniperAlerts();
+    else if (state.view === 'antiscam') loadAntiscamRecent();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+
+  if (action === 'open-create-auction') {
+    if (!state.user) {
+      openModal({ type: 'auth' });
+      startTelegramAuthSession();
+      showToast('Войдите через Telegram, чтобы создать аукцион');
+      return;
+    }
+    openModal({ type: 'create-auction' });
+    return;
+  }
+
+  if (action === 'open-bid-modal') {
+    openModal({ type: 'auction-bid', id: target.dataset.id });
+    return;
+  }
+
+  if (action === 'auction-buyout') {
+    if (!state.user) {
+      openModal({ type: 'auth' });
+      startTelegramAuthSession();
+      showToast('Войдите через Telegram для выкупа');
+      return;
+    }
+    const aucId = target.dataset.id;
+    fetch('/api/auctions/bid', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        auctionId: aucId,
+        bidderTgId: state.user.tgId || state.user.id,
+        bidderNick: state.user.nick,
+        isBuyout: true,
+      }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) {
+          showToast(d.error || 'Не удалось оформить выкуп');
+          return;
+        }
+        showToast(d.message || 'Блиц-выкуп оформлен!', 'success');
+        closeModal();
+        loadAuctions();
+      })
+      .catch(() => showToast('Ошибка соединения'));
+    return;
+  }
+
+  if (action === 'delete-sniper-alert') {
+    const id = target.dataset.id;
+    fetch('/api/alerts/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, tgId: state.user?.tgId || '' }),
+    })
+      .then(() => {
+        state.sniperAlerts = state.sniperAlerts.filter((a) => a.id !== id);
+        notify();
+        showToast('Снайпер-фильтр удалён');
+      })
+      .catch(() => {});
+    return;
+  }
+
+  if (action === 'open-scam-report-modal') {
+    openModal({ type: 'scam-report' });
+    return;
+  }
+
+  if (action === 'open-my-shop') {
+    if (state.user) openShopByNick(state.user.nick);
+    return;
+  }
+
+  if (action === 'open-shop-nick') {
+    openShopByNick(target.dataset.nick);
+    return;
+  }
+
+  if (action === 'copy-shop-link') {
+    const url = target.dataset.url;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    showToast('Ссылка на лавку скопирована!', 'success');
+    return;
+  }
+
+  if (action === 'copy-vr-shop') {
+    const txt = `/vr Продаю аксы, скины и авто! Все лоты в моей лавке: ${target.dataset.url}`;
+    navigator.clipboard?.writeText(txt).catch(() => {});
+    showToast('Текст для /vr скопирован!', 'success');
+    return;
+  }
+
+  if (action === 'install-pwa') {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      deferredInstallPrompt.userChoice.finally(() => {
+        deferredInstallPrompt = null;
+        state.pwaPromptReady = false;
+      });
+    } else {
+      showToast('Нажмите «Поделиться» → «На экран Домой» (iOS) или ⋮ → «Установить приложение» (Android/Chrome)');
+    }
     return;
   }
 
@@ -1119,6 +1324,197 @@ document.addEventListener('submit', (e) => {
     showToast('Отзыв опубликован', 'success');
     return;
   }
+
+  if (form.id === 'sniper-alert-form') {
+    e.preventDefault();
+    if (!state.user?.tgId) {
+      showToast('Войдите через Telegram для Снайпера');
+      return;
+    }
+    const fd = new FormData(form);
+    fetch('/api/alerts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tgId: state.user.tgId,
+        query: fd.get('query'),
+        serverId: fd.get('serverId'),
+        maxPrice: Number(fd.get('maxPrice') || 0),
+        currency: fd.get('currency') || 'SA$',
+      }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) {
+          showToast(d.error || 'Не удалось создать фильтр');
+          return;
+        }
+        form.reset();
+        showToast('Снайпер включён! Пришлём уведомление в Telegram', 'success');
+        loadSniperAlerts();
+      })
+      .catch(() => showToast('Ошибка сети'));
+    return;
+  }
+
+  if (form.id === 'create-auction-form') {
+    e.preventDefault();
+    if (!state.user) return;
+    const fd = new FormData(form);
+    fetch('/api/auctions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: fd.get('title'),
+        serverId: fd.get('serverId'),
+        category: fd.get('category'),
+        startPrice: Number(fd.get('startPrice') || 0),
+        stepPrice: Number(fd.get('stepPrice') || 1000000),
+        buyoutPrice: Number(fd.get('buyoutPrice') || 0),
+        durationHours: Number(fd.get('durationHours') || 24),
+        image: fd.get('image') || '',
+        description: fd.get('description') || '',
+        sellerTgId: state.user.tgId || state.user.id,
+        sellerNick: state.user.nick,
+        sellerTg: state.user.tg || '',
+      }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) {
+          showToast(d.error || 'Не удалось создать аукцион');
+          return;
+        }
+        closeModal();
+        showToast('Аукцион запущен!', 'success');
+        loadAuctions();
+      })
+      .catch(() => showToast('Ошибка сети'));
+    return;
+  }
+
+  if (form.id === 'auction-bid-form') {
+    e.preventDefault();
+    if (!state.user) {
+      openModal({ type: 'auth' });
+      startTelegramAuthSession();
+      showToast('Войдите через Telegram, чтобы делать ставки');
+      return;
+    }
+    const fd = new FormData(form);
+    fetch('/api/auctions/bid', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        auctionId: form.dataset.auctionId,
+        bidderTgId: state.user.tgId || state.user.id,
+        bidderNick: state.user.nick,
+        amount: Number(fd.get('amount') || 0),
+      }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) {
+          showToast(d.error || 'Ставка не принята');
+          return;
+        }
+        showToast(d.message || 'Ставка принята!', 'success');
+        loadAuctions().then(() => {
+          if (currentModal?.type === 'auction-bid') renderModal();
+        });
+      })
+      .catch(() => showToast('Ошибка сети'));
+    return;
+  }
+
+  if (form.id === 'antiscam-search-form') {
+    e.preventDefault();
+    const q = new FormData(form).get('q')?.toString().trim() || '';
+    if (!q) return;
+    state.antiscamQuery = q;
+    fetch(`/api/antiscam/check?q=${encodeURIComponent(q)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        state.antiscamResult = d;
+        notify();
+      })
+      .catch(() => showToast('Ошибка проверки'));
+    return;
+  }
+
+  if (form.id === 'scam-report-form') {
+    e.preventDefault();
+    const fd = new FormData(form);
+    fetch('/api/antiscam/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetNick: fd.get('targetNick'),
+        targetTg: fd.get('targetTg'),
+        serverId: fd.get('serverId'),
+        reason: fd.get('reason'),
+        proofUrl: fd.get('proofUrl'),
+        reporterTgId: state.user?.tgId || '',
+        reporterNick: state.user?.nick || 'Аноним',
+      }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) {
+          showToast(d.error || 'Ошибка отправки жалобы');
+          return;
+        }
+        closeModal();
+        showToast('Жалоба добавлена в Анти-Скам базу', 'success');
+        loadAntiscamRecent();
+      })
+      .catch(() => showToast('Ошибка сети'));
+    return;
+  }
+});
+
+// Live handlers for Economy Calc, Auction server filter, and file uploads
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (el.dataset?.ecoField) {
+    const key = el.dataset.ecoField;
+    state.economyCalc[key] = el.type === 'number' ? Number(el.value) || 0 : el.value;
+    notify();
+    return;
+  }
+  if (el.dataset?.ecoCheck) {
+    state.economyCalc[el.dataset.ecoCheck] = el.checked;
+    notify();
+    return;
+  }
+  if (el.dataset?.action === 'auction-server-filter') {
+    state.auctionServerFilter = el.value;
+    loadAuctions();
+    return;
+  }
+  if (el.id === 'auction-image-input' && el.files?.[0]) {
+    try {
+      showToast('Загружаем фото...');
+      const url = await uploadSingleFile(el.files[0]);
+      const hid = document.getElementById('auction-image-url');
+      if (hid) hid.value = url;
+      showToast('Фото загружено!', 'success');
+    } catch (err) {
+      showToast(err.message || 'Не удалось загрузить фото');
+    }
+    return;
+  }
+  if (el.id === 'scam-proof-file' && el.files?.[0]) {
+    try {
+      showToast('Загружаем скриншот...');
+      const url = await uploadSingleFile(el.files[0]);
+      const inp = document.getElementById('scam-proof-url');
+      if (inp) inp.value = url;
+      showToast('Скриншот загружен!', 'success');
+    } catch (err) {
+      showToast(err.message || 'Не удалось загрузить файл');
+    }
+  }
 });
 
 // ==================== KEYBOARD SHORTCUTS ====================
@@ -1143,3 +1539,31 @@ fetch('/api/listings')
     if (d?.listings) mergeServerListings(d.listings);
   })
   .catch(() => {});
+
+loadAuctions();
+if (state.user?.tgId) loadSniperAlerts();
+
+// Deep link support for public shop (?shop=Nick_Name)
+const initialParams = new URLSearchParams(window.location.search);
+if (initialParams.get('shop')) {
+  openShopByNick(initialParams.get('shop'));
+}
+
+// Live 1s countdown ticker for active auctions
+setInterval(() => {
+  if (state.view !== 'auctions') return;
+  const now = Math.floor(Date.now() / 1000);
+  document.querySelectorAll('[data-auction-timer]').forEach((el) => {
+    const endsAt = Number(el.dataset.auctionTimer || 0);
+    const diff = Math.max(0, endsAt - now);
+    if (diff <= 0) {
+      el.textContent = 'Завершён';
+      el.classList.remove('live');
+      return;
+    }
+    const h = Math.floor(diff / 3600);
+    const m = Math.floor((diff % 3600) / 60);
+    const s = diff % 60;
+    el.textContent = `⏱ ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  });
+}, 1000);
