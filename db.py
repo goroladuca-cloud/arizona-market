@@ -143,6 +143,72 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS price_alerts (
+                id TEXT PRIMARY KEY,
+                tg_id TEXT NOT NULL,
+                query TEXT NOT NULL,
+                server_id TEXT NOT NULL DEFAULT 'all',
+                max_price BIGINT NOT NULL DEFAULT 0,
+                currency TEXT NOT NULL DEFAULT 'SA$',
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auctions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'accessories',
+                server_id TEXT NOT NULL DEFAULT 'vc',
+                description TEXT NOT NULL DEFAULT '',
+                image TEXT NOT NULL DEFAULT '',
+                start_price BIGINT NOT NULL,
+                step_price BIGINT NOT NULL DEFAULT 1000000,
+                buyout_price BIGINT NOT NULL DEFAULT 0,
+                current_bid BIGINT NOT NULL DEFAULT 0,
+                bids_count INTEGER NOT NULL DEFAULT 0,
+                leader_tg_id TEXT NOT NULL DEFAULT '',
+                leader_nick TEXT NOT NULL DEFAULT '',
+                seller_tg_id TEXT NOT NULL,
+                seller_nick TEXT NOT NULL,
+                seller_tg TEXT NOT NULL DEFAULT '',
+                ends_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auction_bids (
+                id TEXT PRIMARY KEY,
+                auction_id TEXT NOT NULL,
+                bidder_tg_id TEXT NOT NULL,
+                bidder_nick TEXT NOT NULL,
+                amount BIGINT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scam_reports (
+                id TEXT PRIMARY KEY,
+                target_nick TEXT NOT NULL,
+                target_tg TEXT NOT NULL DEFAULT '',
+                server_id TEXT NOT NULL DEFAULT 'all',
+                reason TEXT NOT NULL,
+                proof_url TEXT NOT NULL DEFAULT '',
+                reporter_tg_id TEXT NOT NULL DEFAULT '',
+                reporter_nick TEXT NOT NULL DEFAULT 'Аноним',
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
         # Safe migration for existing SQLite DBs missing meta_json
         if not _USE_PG:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(listings)").fetchall()]
@@ -456,6 +522,326 @@ def delete_db_listing(lot_id, seller_tg_id):
         )
         conn.commit()
         return cur.rowcount > 0
+
+
+# ==================== SNIPER PRICE ALERTS ====================
+
+def create_price_alert(tg_id, query, server_id="all", max_price=0, currency="SA$"):
+    init_db()
+    now = int(time.time())
+    alert_id = f"al-{secrets.token_hex(4)}"
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO price_alerts (id, tg_id, query, server_id, max_price, currency, active, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (alert_id, str(tg_id), query.strip(), server_id or "all", int(max_price or 0), currency or "SA$", now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM price_alerts WHERE id = ?", (alert_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_price_alerts(tg_id):
+    init_db()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM price_alerts WHERE tg_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 30",
+            (str(tg_id),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def delete_price_alert(alert_id, tg_id):
+    init_db()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM price_alerts WHERE id = ? AND tg_id = ?",
+            (alert_id, str(tg_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def find_matching_alerts(title, server_id, price_sa, seller_tg_id=""):
+    init_db()
+    t_low = (title or "").lower()
+    VC_RATE = 105
+    price_vc = round(int(price_sa or 0) / VC_RATE)
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM price_alerts WHERE active = 1").fetchall()
+    matched = []
+    for r in rows:
+        a = dict(r)
+        if seller_tg_id and str(a["tg_id"]) == str(seller_tg_id):
+            continue
+        q = (a["query"] or "").strip().lower()
+        if q and q not in t_low:
+            continue
+        if a["server_id"] not in ("all", "", server_id):
+            continue
+        max_p = int(a["max_price"] or 0)
+        if max_p > 0:
+            lot_val = price_vc if a["currency"] == "VC$" else int(price_sa or 0)
+            if lot_val > max_p:
+                continue
+        matched.append(a)
+    return matched
+
+
+# ==================== AUCTIONS ====================
+
+def create_auction(title, category, server_id, description, image, start_price, step_price, buyout_price, duration_hours, seller_tg_id, seller_nick, seller_tg=""):
+    init_db()
+    now = int(time.time())
+    auc_id = f"auc-{secrets.token_hex(4)}"
+    hours = max(1, min(168, int(duration_hours or 24)))
+    ends_at = now + hours * 3600
+    start_p = max(1, int(start_price))
+    step_p = max(1, int(step_price or max(100000, start_p // 20)))
+    buyout_p = int(buyout_price or 0)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO auctions (
+                id, title, category, server_id, description, image,
+                start_price, step_price, buyout_price, current_bid, bids_count,
+                leader_tg_id, leader_nick, seller_tg_id, seller_nick, seller_tg,
+                ends_at, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '', '', ?, ?, ?, ?, 'active', ?)
+            """,
+            (
+                auc_id, title.strip(), category or "accessories", server_id or "vc",
+                (description or "").strip(), image or "",
+                start_p, step_p, buyout_p,
+                str(seller_tg_id), seller_nick or "Игрок", seller_tg or "",
+                ends_at, now,
+            ),
+        )
+        conn.commit()
+    return get_auction(auc_id)
+
+
+def get_auction(auc_id):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM auctions WHERE id = ?", (auc_id,)).fetchone()
+        if not row:
+            return None
+        auc = dict(row)
+        if auc["status"] == "active" and auc["ends_at"] <= now:
+            conn.execute("UPDATE auctions SET status = 'finished' WHERE id = ?", (auc_id,))
+            conn.commit()
+            auc["status"] = "finished"
+        bids = conn.execute(
+            "SELECT * FROM auction_bids WHERE auction_id = ? ORDER BY created_at DESC LIMIT 20",
+            (auc_id,),
+        ).fetchall()
+        auc["bids"] = [dict(b) for b in bids]
+        return auc
+
+
+def list_auctions(server_id="all", limit=40):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute("UPDATE auctions SET status = 'finished' WHERE status = 'active' AND ends_at <= ?", (now,))
+        conn.commit()
+        if server_id and server_id != "all":
+            rows = conn.execute(
+                "SELECT * FROM auctions WHERE server_id = ? ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, ends_at ASC LIMIT ?",
+                (server_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM auctions ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, ends_at ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        result = []
+        for r in rows:
+            a = dict(r)
+            bids = conn.execute(
+                "SELECT * FROM auction_bids WHERE auction_id = ? ORDER BY created_at DESC LIMIT 5",
+                (a["id"],),
+            ).fetchall()
+            a["bids"] = [dict(b) for b in bids]
+            result.append(a)
+        return result
+
+
+def place_auction_bid(auc_id, bidder_tg_id, bidder_nick, amount, is_buyout=False):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM auctions WHERE id = ?", (auc_id,)).fetchone()
+        if not row:
+            return False, "Аукцион не найден", None, ""
+        auc = dict(row)
+        if auc["status"] != "active" or auc["ends_at"] <= now:
+            if auc["status"] == "active":
+                conn.execute("UPDATE auctions SET status = 'finished' WHERE id = ?", (auc_id,))
+                conn.commit()
+            return False, "Аукцион уже завершён", None, ""
+        if str(auc["seller_tg_id"]) == str(bidder_tg_id):
+            return False, "Нельзя ставить на свой собственный аукцион", None, ""
+
+        prev_leader_tg_id = auc["leader_tg_id"]
+        min_next = auc["start_price"] if auc["bids_count"] == 0 else (auc["current_bid"] + auc["step_price"])
+
+        if is_buyout:
+            if not auc["buyout_price"] or auc["buyout_price"] <= 0:
+                return False, "У этого лота нет блиц-выкупа", None, ""
+            bid_amount = int(auc["buyout_price"])
+            new_status = "sold"
+        else:
+            bid_amount = int(amount or 0)
+            if bid_amount < min_next:
+                return False, f"Минимальная ставка: {min_next:,} SA$".replace(",", " "), None, ""
+            new_status = "sold" if (auc["buyout_price"] > 0 and bid_amount >= auc["buyout_price"]) else "active"
+
+        bid_id = f"bid-{secrets.token_hex(4)}"
+        conn.execute(
+            "INSERT INTO auction_bids (id, auction_id, bidder_tg_id, bidder_nick, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (bid_id, auc_id, str(bidder_tg_id), bidder_nick or "Игрок", bid_amount, now),
+        )
+        # Anti-sniping: extend by 5 min if bid placed in last 3 minutes
+        new_ends = auc["ends_at"]
+        if new_status == "active" and (auc["ends_at"] - now) < 180:
+            new_ends = now + 300
+        conn.execute(
+            """
+            UPDATE auctions
+            SET current_bid = ?, bids_count = bids_count + 1, leader_tg_id = ?, leader_nick = ?, status = ?, ends_at = ?
+            WHERE id = ?
+            """,
+            (bid_amount, str(bidder_tg_id), bidder_nick or "Игрок", new_status, new_ends, auc_id),
+        )
+        conn.commit()
+    return True, ("Блиц-выкуп оформлен!" if new_status == "sold" else "Ставка принята!"), get_auction(auc_id), prev_leader_tg_id
+
+
+# ==================== ANTI-SCAM DATABASE ====================
+
+def create_scam_report(target_nick, target_tg, server_id, reason, proof_url="", reporter_tg_id="", reporter_nick="Аноним"):
+    init_db()
+    now = int(time.time())
+    rep_id = f"rep-{secrets.token_hex(4)}"
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO scam_reports (id, target_nick, target_tg, server_id, reason, proof_url, reporter_tg_id, reporter_nick, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (rep_id, target_nick.strip(), (target_tg or "").strip().lstrip("@"), server_id or "all", reason.strip(), proof_url or "", str(reporter_tg_id or ""), reporter_nick or "Аноним", now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM scam_reports WHERE id = ?", (rep_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_recent_scam_reports(limit=25):
+    init_db()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM scam_reports ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def check_seller_antiscam(query):
+    init_db()
+    q_raw = (query or "").strip()
+    q_clean = q_raw.lstrip("@").lower()
+    if not q_clean:
+        return {"query": "", "found_user": None, "reports": [], "listings_count": 0, "risk": "unknown"}
+    like = f"%{q_clean}%"
+    with get_conn() as conn:
+        u_row = conn.execute(
+            "SELECT * FROM users WHERE lower(rp_nick) = ? OR lower(tg_username) = ? LIMIT 1",
+            (q_clean, q_clean),
+        ).fetchone()
+        reports = conn.execute(
+            "SELECT * FROM scam_reports WHERE lower(target_nick) LIKE ? OR lower(target_tg) LIKE ? ORDER BY created_at DESC LIMIT 20",
+            (like, like),
+        ).fetchall()
+        l_cnt = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM listings WHERE lower(seller_nick) = ? OR lower(seller_tg) = ?",
+            (q_clean, f"@{q_clean}"),
+        ).fetchone()
+    rep_list = [dict(r) for r in reports]
+    user_info = None
+    if u_row:
+        u = dict(u_row)
+        w = get_or_create_wallet(u["tg_id"])
+        user_info = {
+            "rp_nick": u["rp_nick"],
+            "tg_username": u["tg_username"],
+            "server_id": u["server_id"],
+            "created_at": u["created_at"],
+            "vip_tier": w.get("vip_tier", ""),
+        }
+    risk = "danger" if len(rep_list) >= 2 else ("warning" if len(rep_list) == 1 else "clean")
+    return {
+        "query": q_raw,
+        "found_user": user_info,
+        "reports": rep_list,
+        "listings_count": int(l_cnt["cnt"]) if l_cnt else 0,
+        "risk": risk,
+    }
+
+
+# ==================== PUBLIC SHOP / VITRINA ====================
+
+def get_shop_data(nick):
+    init_db()
+    n_clean = (nick or "").strip().lstrip("@").lower()
+    if not n_clean:
+        return None
+    with get_conn() as conn:
+        u_row = conn.execute(
+            "SELECT * FROM users WHERE lower(rp_nick) = ? OR lower(tg_username) = ? LIMIT 1",
+            (n_clean, n_clean),
+        ).fetchone()
+        listings = conn.execute(
+            "SELECT * FROM listings WHERE lower(seller_nick) = ? OR lower(seller_tg) = ? ORDER BY created_at DESC LIMIT 50",
+            (n_clean, f"@{n_clean}"),
+        ).fetchall()
+        auctions = conn.execute(
+            "SELECT * FROM auctions WHERE (lower(seller_nick) = ? OR lower(seller_tg) = ?) AND status = 'active' ORDER BY ends_at ASC LIMIT 20",
+            (n_clean, f"@{n_clean}"),
+        ).fetchall()
+        reps = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM scam_reports WHERE lower(target_nick) = ? OR lower(target_tg) = ?",
+            (n_clean, n_clean),
+        ).fetchone()
+    seller = None
+    if u_row:
+        u = dict(u_row)
+        w = get_or_create_wallet(u["tg_id"])
+        seller = {
+            "nick": u["rp_nick"] or u["tg_first_name"] or nick,
+            "tg_username": u["tg_username"],
+            "server_id": u["server_id"],
+            "vip_tier": w.get("vip_tier", ""),
+            "created_at": u["created_at"],
+        }
+    elif listings:
+        first = dict(listings[0])
+        seller = {
+            "nick": first["seller_nick"],
+            "tg_username": first["seller_tg"].lstrip("@"),
+            "server_id": first["server_id"],
+            "vip_tier": "",
+            "created_at": first["created_at"],
+        }
+    return {
+        "seller": seller,
+        "listings": [dict(r) for r in listings],
+        "auctions": [dict(a) for a in auctions],
+        "reports_count": int(reps["cnt"]) if reps else 0,
+    }
 
 
 def load_env_file():
