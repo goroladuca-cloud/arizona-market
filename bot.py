@@ -405,7 +405,8 @@ def start_registration(bot: TelegramBot, chat_id: int, tg_id: int, pending_code:
         chat_id,
         "<b>ARIZONA RP MARKET</b>\n\n"
         "<blockquote>Регистрация аккаунта для входа на торговую площадку (33 сервера + Vice City).</blockquote>\n\n"
-        "Введите ваш игровой <b>RP-никнейм</b> (например: <code>Connor_Vercetti</code>):",
+        "Введите ваш игровой <b>RP-никнейм</b> (например: <code>Connor_Vercetti</code>) или пользуйтесь кнопками меню внизу 👇:",
+        reply_markup=bottom_menu_keyboard(),
     )
 
 
@@ -552,7 +553,22 @@ def handle_message(bot: TelegramBot, msg: dict):
                 code = arg.upper()
 
         if not user:
-            start_registration(bot, chat_id, tg_id, pending_code=code)
+            if code:
+                start_registration(bot, chat_id, tg_id, pending_code=code)
+                return
+            default_nick = re.sub(r"[^A-Za-z0-9_]", "_", (username or first_name or f"Player_{tg_id}"))[:24] or f"Player_{tg_id}"
+            user = upsert_user(tg_id, username, first_name, default_nick, "07")
+            bot.send_message(
+                chat_id,
+                f"<b>Добро пожаловать в ARIZONA RP MARKET!</b>\n\n"
+                f"<blockquote>"
+                f"Ник: <b>{user['rp_nick']}</b>\n"
+                f"Сервер: <b>{SERVERS_MAP.get(user['server_id'], '07')}</b>\n"
+                f"<i>Сменить RP-ник и сервер можно в разделе «👤 Профиль»</i>"
+                f"</blockquote>\n\n"
+                f"Все функции доступны по кнопкам меню внизу 👇",
+                reply_markup=bottom_menu_keyboard(),
+            )
             return
 
         if code:
