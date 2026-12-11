@@ -1,0 +1,2 @@
+# Optional PostgreSQL driver for Supabase persistent storage on Render
+psycopg[binary]>=3.2.0
