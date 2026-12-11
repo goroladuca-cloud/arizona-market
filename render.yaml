@@ -3,7 +3,7 @@ services:
     name: arizona-market
     runtime: python
     plan: free
-    buildCommand: ""
+    buildCommand: pip install -r requirements.txt
     startCommand: python -u server.py
     healthCheckPath: /health
     envVars:
@@ -12,4 +12,6 @@ services:
       - key: TELEGRAM_BOT_USERNAME
         value: arizona_market_auth_bot
       - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: DATABASE_URL
         sync: false
