@@ -128,13 +128,22 @@ export function renderTopbar() {
           ${icon('crown', 15)}
           <span>${state.subscription ? getTierBadgeLabel(state.subscription.tier) : 'VIP'}</span>
         </button>
-        <button class="nav-icon-btn ${state.view === 'analytics' ? 'active' : ''}" data-action="nav" data-view="analytics" title="Аналитика цен ЦР и АБ">
+        <button class="nav-icon-btn ${state.view === 'auctions' ? 'active' : ''}" data-action="nav" data-view="auctions" title="Аукционы на редкие лоты">
+          ${icon('bolt', 16)}
+          <span class="nav-label">Аукцион</span>
+          ${state.auctions.filter((a) => a.status === 'active').length > 0 ? `<span class="nav-badge">${state.auctions.filter((a) => a.status === 'active').length}</span>` : ''}
+        </button>
+        <button class="nav-icon-btn ${state.view === 'analytics' ? 'active' : ''}" data-action="nav" data-view="analytics" title="Аналитика цен, Сет -90, Майнинг и Депозит">
           ${icon('chart', 16)}
           <span class="nav-label">Цены</span>
         </button>
-        <button class="nav-icon-btn ${state.view === 'searches' ? 'active' : ''}" data-action="nav" data-view="searches" title="Сохранённые поиски">
+        <button class="nav-icon-btn ${state.view === 'antiscam' ? 'active' : ''}" data-action="nav" data-view="antiscam" title="Анти-Скам база и проверка продавца">
+          ${icon('shield', 16)}
+          <span class="nav-label">Анти-Скам</span>
+        </button>
+        <button class="nav-icon-btn ${state.view === 'searches' ? 'active' : ''}" data-action="nav" data-view="searches" title="Снайпер ЦР/АБ и сохранённые поиски">
           ${icon('bell', 16)}
-          ${searchCount > 0 ? `<span class="nav-badge">${searchCount}</span>` : ''}
+          ${searchCount + state.sniperAlerts.length > 0 ? `<span class="nav-badge">${searchCount + state.sniperAlerts.length}</span>` : ''}
         </button>
         <button class="nav-icon-btn ${state.view === 'favorites' ? 'active' : ''}" data-action="nav" data-view="favorites" title="Избранное">
           ${icon('heart', 16)}
@@ -178,17 +187,17 @@ export function renderMobileNav() {
       ${icon('grid', 18)}
       <span>Рынок</span>
     </button>
-    <button class="mobile-nav-btn ${state.view === 'vip' ? 'active' : ''}" data-action="nav" data-view="vip">
-      ${icon('crown', 18)}
-      <span>VIP</span>
+    <button class="mobile-nav-btn ${state.view === 'auctions' ? 'active' : ''}" data-action="nav" data-view="auctions">
+      ${icon('bolt', 18)}
+      <span>Аукцион</span>
     </button>
     <button class="mobile-nav-btn" data-action="open-post-modal">
       ${icon('plus', 18)}
       <span>Подать</span>
     </button>
-    <button class="mobile-nav-btn ${state.view === 'chats' ? 'active' : ''}" data-action="nav" data-view="chats">
-      ${icon('chat', 18)}
-      <span>Чаты${unread ? ` (${unread})` : ''}</span>
+    <button class="mobile-nav-btn ${state.view === 'antiscam' ? 'active' : ''}" data-action="nav" data-view="antiscam">
+      ${icon('shield', 18)}
+      <span>Анти-Скам</span>
     </button>
     <button class="mobile-nav-btn ${state.view === 'my-listings' ? 'active' : ''}" data-action="nav" data-view="my-listings">
       ${icon('user', 18)}
@@ -547,6 +556,7 @@ export function renderAnalyticsView() {
       <button class="profile-tab ${state.analyticsTab === 'prices' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="prices">Цены Vice City</button>
       <button class="profile-tab ${state.analyticsTab === 'set90' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="set90">Конструктор сета -90</button>
       <button class="profile-tab ${state.analyticsTab === 'vc_arb' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="vc_arb">Перенос через VC</button>
+      <button class="profile-tab ${state.analyticsTab === 'economy' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="economy">Майнинг / Депозит / AZ</button>
     </div>
 
     ${
@@ -554,7 +564,9 @@ export function renderAnalyticsView() {
         ? renderSet90Builder()
         : state.analyticsTab === 'vc_arb'
           ? renderVcArbitrageCalc()
-          : `
+          : state.analyticsTab === 'economy'
+            ? renderEconomyCalc()
+            : `
     <div class="analytics-grid">
       <div class="panel">
         <div class="panel-header">
@@ -1006,14 +1018,67 @@ export function renderFavoritesView() {
 
 // ==================== SAVED SEARCHES VIEW ====================
 export function renderSavedSearchesView() {
+  const srvOpts = SERVERS.map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('');
   return `
     <div class="page-head">
       <div>
-        <h1>Сохранённые поиски</h1>
+        <h1>Снайпер ЦР / АБ и сохранённые поиски</h1>
       </div>
       <button class="btn btn-secondary" data-action="nav" data-view="catalog">В каталог</button>
     </div>
 
+    <section class="panel" style="margin-bottom:20px">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">🎯 Снайпер лотов в Telegram</div>
+          <div style="font-size:12.5px;color:var(--text-secondary)">Как только на площадке появится подходящий лот, @arizona_market_auth_bot мгновенно напишет вам в личку.</div>
+        </div>
+        <span class="delta-pill delta-good">Активных: ${state.sniperAlerts.length}</span>
+      </div>
+
+      ${
+        state.user
+          ? `<form id="sniper-alert-form" class="sniper-form-grid">
+               <input type="text" class="input" name="query" placeholder="Например: Магический шар, Brabus 850, НФТ" required />
+               <select class="select" name="serverId">${srvOpts}</select>
+               <input type="number" class="input" name="maxPrice" placeholder="Макс. цена (0 = любая)" min="0" />
+               <select class="select" name="currency">
+                 <option value="SA$">SA$</option>
+                 <option value="VC$">VC$</option>
+               </select>
+               <button type="submit" class="btn btn-primary">${icon('bell', 15)}<span>Следить</span></button>
+             </form>`
+          : `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+               <span style="font-size:13px;color:var(--text-secondary)">Войдите через Telegram, чтобы получать мгновенные алерты Снайпера в личку.</span>
+               <button class="btn btn-primary btn-sm" data-action="open-auth-modal">${icon('telegram', 14)}<span>Войти через Telegram</span></button>
+             </div>`
+      }
+
+      ${
+        state.sniperAlerts.length
+          ? `<div class="cards-stack" style="margin-top:14px">
+               ${state.sniperAlerts
+                 .map((al) => {
+                   const srv = getServerById(al.server_id || 'all');
+                   const cap = al.max_price > 0 ? `до ${formatExactNumber(al.max_price)} ${escapeHtml(al.currency)}` : 'Любая цена';
+                   return `
+                     <div class="sniper-item">
+                       <div>
+                         <strong>${escapeHtml(al.query)}</strong>
+                         <div style="font-size:12px;color:var(--text-secondary);margin-top:2px">
+                           ${escapeHtml(srv.short)} · ${cap} · <span style="color:#4ADE80">Алерт в ТГ активен</span>
+                         </div>
+                       </div>
+                       <button class="btn btn-danger btn-sm" data-action="delete-sniper-alert" data-id="${escapeHtml(al.id)}">${icon('trash', 14)}</button>
+                     </div>`;
+                 })
+                 .join('')}
+             </div>`
+          : ''
+      }
+    </section>
+
+    <h2 style="font-size:16px;margin-bottom:12px">Локальные фильтры каталога</h2>
     ${
       state.savedSearches.length
         ? `<div class="cards-stack">
@@ -1095,6 +1160,8 @@ export function renderMyListingsView() {
 
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Подать объявление</span></button>
+        <button class="btn btn-secondary" data-action="open-my-shop" title="Публичная страница со всеми вашими лотами">🏪 Моя лавка</button>
+        <button class="btn btn-secondary" data-action="install-pwa" title="Установить Arizona Market как приложение на телефон">📲 Приложение</button>
         <button class="btn btn-ghost" data-action="logout">Выйти</button>
       </div>
     </section>
@@ -2064,5 +2131,528 @@ export function renderAuthModal(authSession = null) {
         </button>
       </div>
     </div>
+  `;
+}
+
+// ==================== MINING / DEPOSIT / AZ CALCULATOR ====================
+function renderEconomyCalc() {
+  const e = state.economyCalc;
+  // GPU hourly output by level (1..10) in BTC or ASC
+  const btcPerHourByLvl = [0, 0.04, 0.07, 0.11, 0.16, 0.21, 0.27, 0.34, 0.42, 0.51, 0.62];
+  const ascPerHourByLvl = [0, 0.05, 0.09, 0.14, 0.19, 0.26, 0.33, 0.41, 0.50, 0.61, 0.74];
+  const lvl = Math.max(1, Math.min(10, Number(e.gpuLevel) || 7));
+  const count = Math.max(1, Math.min(100, Number(e.gpuCount) || 20));
+  const rate = e.gpuType === 'asc' ? (Number(e.ascRateSA) || 55000) : (Number(e.btcRateSA) || 62000);
+  const coinPerHour = (e.gpuType === 'asc' ? ascPerHourByLvl[lvl] : btcPerHourByLvl[lvl]) * count;
+  const hourlySA = Math.round(coinPerHour * rate);
+  const dailySA = hourlySA * 24;
+  const monthlySA = dailySA * 30;
+  const totalInvestSA = count * (Number(e.gpuPriceSA) || 45000000);
+  const paybackDays = dailySA > 0 ? Math.round(totalInvestSA / dailySA) : 0;
+
+  // Deposit calculation (Arizona RP PayDay: 2x per hour)
+  const depDivisors = { none: 1500, titan: 1150, premium: 800, add_prem: 650 };
+  const depBase = Math.min(200000000, Number(e.depAmountSA) || 0);
+  const div = depDivisors[e.depVip] || 800;
+  const famMult = e.depFam ? 1.3 : 1.0;
+  const perPayDaySA = Math.round((depBase / div) * famMult);
+  const depDailySA = perPayDaySA * 48; // 48 PayDays per 24h (every 30 min)
+
+  // AZ-Coins converter
+  const az = Math.max(0, Number(e.azAmount) || 0);
+  const azDirectSA = az * (Number(e.azRateSA) || 18000);
+  const azResaleSA = Math.round(az * (Number(e.azRateSA) || 18000) * 1.45);
+
+  return `
+    <div class="economy-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">⛏️ Калькулятор майнинг-фермы</div>
+            <div style="font-size:12px;color:var(--text-secondary)">1 дом = до 20 видеокарт · расчёт дохода и окупаемости</div>
+          </div>
+          <span class="delta-pill delta-good">Окупаемость: ~${paybackDays} дн.</span>
+        </div>
+        <div class="calc-grid-2">
+          <label class="field">
+            <span>Тип фермы</span>
+            <select class="select" data-eco-field="gpuType">
+              <option value="btc" ${e.gpuType === 'btc' ? 'selected' : ''}>BTC (Bitcoin)</option>
+              <option value="asc" ${e.gpuType === 'asc' ? 'selected' : ''}>ASC (Arizona Stable Coin)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Уровень видеокарт (1–10 lvl)</span>
+            <input type="number" class="input" min="1" max="10" value="${lvl}" data-eco-field="gpuLevel" />
+          </label>
+          <label class="field">
+            <span>Количество видеокарт</span>
+            <input type="number" class="input" min="1" max="100" value="${count}" data-eco-field="gpuCount" />
+          </label>
+          <label class="field">
+            <span>Цена 1 видеокарты (SA$)</span>
+            <input type="number" class="input" min="0" step="1000000" value="${e.gpuPriceSA}" data-eco-field="gpuPriceSA" />
+          </label>
+          <label class="field">
+            <span>Курс ${e.gpuType.toUpperCase()} (SA$)</span>
+            <input type="number" class="input" min="1000" step="1000" value="${rate}" data-eco-field="${e.gpuType === 'asc' ? 'ascRateSA' : 'btcRateSA'}" />
+          </label>
+        </div>
+        <div class="eco-results">
+          <div class="mini-stat"><div class="mini-stat-label">В час</div><div class="mini-stat-value tabular">${formatCompactPrice(hourlySA)}</div></div>
+          <div class="mini-stat"><div class="mini-stat-label">В сутки</div><div class="mini-stat-value tabular" style="color:#4ADE80">${formatCompactPrice(dailySA)}</div></div>
+          <div class="mini-stat"><div class="mini-stat-label">В месяц</div><div class="mini-stat-value tabular" style="color:var(--accent-gold)">${formatCompactPrice(monthlySA)}</div></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">🏦 Калькулятор депозита и AZ-Coins</div>
+            <div style="font-size:12px;color:var(--text-secondary)">PayDay каждые 30 мин (48/сутки) · сравнение обмена AZ</div>
+          </div>
+        </div>
+        <div class="calc-grid-2">
+          <label class="field">
+            <span>Сумма на депозите (SA$)</span>
+            <input type="number" class="input" min="0" step="10000000" value="${e.depAmountSA}" data-eco-field="depAmountSA" />
+          </label>
+          <label class="field">
+            <span>VIP-статус</span>
+            <select class="select" data-eco-field="depVip">
+              <option value="none" ${e.depVip === 'none' ? 'selected' : ''}>Без VIP</option>
+              <option value="titan" ${e.depVip === 'titan' ? 'selected' : ''}>Titan VIP</option>
+              <option value="premium" ${e.depVip === 'premium' ? 'selected' : ''}>Premium VIP</option>
+              <option value="add_prem" ${e.depVip === 'add_prem' ? 'selected' : ''}>Premium + ADD VIP</option>
+            </select>
+          </label>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:10px 0 14px;cursor:pointer">
+          <input type="checkbox" ${e.depFam ? 'checked' : ''} data-eco-check="depFam" />
+          <span>Улучшение «Депозитные условия» в семье (+30%)</span>
+        </label>
+        <div class="eco-results" style="margin-bottom:18px">
+          <div class="mini-stat"><div class="mini-stat-label">За 1 PayDay</div><div class="mini-stat-value tabular">${formatCompactPrice(perPayDaySA)}</div></div>
+          <div class="mini-stat"><div class="mini-stat-label">В сутки (24ч)</div><div class="mini-stat-value tabular" style="color:#4ADE80">${formatCompactPrice(depDailySA)}</div></div>
+        </div>
+
+        <div class="calc-grid-2">
+          <label class="field">
+            <span>Количество AZ-Coins</span>
+            <input type="number" class="input" min="0" step="100" value="${az}" data-eco-field="azAmount" />
+          </label>
+          <label class="field">
+            <span>Курс обмена 1 AZ (SA$)</span>
+            <input type="number" class="input" min="1000" step="1000" value="${e.azRateSA}" data-eco-field="azRateSA" />
+          </label>
+        </div>
+        <div class="eco-results" style="margin-top:12px">
+          <div class="mini-stat"><div class="mini-stat-label">Прямой обмен (/donate)</div><div class="mini-stat-value tabular">${formatCompactPrice(azDirectSA)}</div></div>
+          <div class="mini-stat"><div class="mini-stat-label">Через товары ЦР (+45%)</div><div class="mini-stat-value tabular" style="color:var(--accent-gold)">${formatCompactPrice(azResaleSA)}</div></div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ==================== AUCTIONS SEPARATE WINDOW / VIEW ====================
+function formatCountdown(endsAtSec) {
+  const diff = Math.max(0, endsAtSec - Math.floor(Date.now() / 1000));
+  if (diff <= 0) return 'Завершён';
+  const h = Math.floor(diff / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  const s = diff % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function renderAuctionsView() {
+  const filtered = state.auctions.filter((a) =>
+    state.auctionServerFilter === 'all' ? true : a.server_id === state.auctionServerFilter
+  );
+  const srvOpts = SERVERS.map(
+    (s) => `<option value="${s.id}" ${s.id === state.auctionServerFilter ? 'selected' : ''}>${escapeHtml(s.name)}</option>`
+  ).join('');
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1>⚡ Аукционы Arizona RP</h1>
+        <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">
+          Торги на редкие аксессуары, сеты -90, топ-бизнесы и эксклюзивные авто. Уведомление в Telegram, если вашу ставку перебили.
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <select class="select" style="width:auto;min-width:190px" data-action="auction-server-filter">${srvOpts}</select>
+        <button class="btn btn-primary" data-action="open-create-auction">${icon('plus', 15)}<span>Создать аукцион</span></button>
+        <button class="btn btn-secondary" data-action="nav" data-view="catalog">В каталог</button>
+      </div>
+    </div>
+
+    ${
+      filtered.length
+        ? `<div class="auction-grid">
+            ${filtered
+              .map((a) => {
+                const srv = getServerById(a.server_id);
+                const isActive = a.status === 'active' && a.ends_at > Math.floor(Date.now() / 1000);
+                const currVal = a.bids_count > 0 ? a.current_bid : a.start_price;
+                const nextMin = a.bids_count > 0 ? a.current_bid + a.step_price : a.start_price;
+                return `
+                  <article class="auction-card ${isActive ? '' : 'ended'}">
+                    <div class="auction-media">
+                      ${
+                        a.image
+                          ? `<img src="${escapeHtml(a.image)}" alt="${escapeHtml(a.title)}" />`
+                          : `<div class="auction-media-stub">${escapeHtml(getCategoryById(a.category).name)}</div>`
+                      }
+                      <span class="auction-timer-pill ${isActive ? 'live' : ''}" data-auction-timer="${a.ends_at}">
+                        ${isActive ? `⏱ ${formatCountdown(a.ends_at)}` : a.status === 'sold' ? '🏆 Выкуплен' : 'Завершён'}
+                      </span>
+                      <span class="auction-srv-pill">${escapeHtml(srv.short)}</span>
+                    </div>
+                    <div class="auction-body">
+                      <h3 class="auction-title">${escapeHtml(a.title)}</h3>
+                      ${a.description ? `<p class="auction-desc">${escapeHtml(a.description)}</p>` : ''}
+                      <div class="auction-prices">
+                        <div>
+                          <div class="auction-price-lbl">${a.bids_count > 0 ? 'Текущая ставка' : 'Стартовая цена'}</div>
+                          <div class="auction-price-val tabular">${formatCompactPrice(currVal)}</div>
+                        </div>
+                        <div style="text-align:right">
+                          <div class="auction-price-lbl">Шаг / Ставок</div>
+                          <div style="font-size:13px;font-weight:600" class="tabular">+${formatCompactPrice(a.step_price)} · ${a.bids_count}</div>
+                        </div>
+                      </div>
+                      ${
+                        a.buyout_price > 0
+                          ? `<div class="auction-buyout-row">Блиц-выкуп: <strong class="tabular" style="color:var(--accent-gold)">${formatCompactPrice(a.buyout_price)}</strong></div>`
+                          : ''
+                      }
+                      <div class="auction-meta-row">
+                        <span>Продавец: <button class="link-btn" data-action="open-shop-nick" data-nick="${escapeHtml(a.seller_nick)}">${escapeHtml(a.seller_nick)}</button></span>
+                        ${a.leader_nick ? `<span>Лидер: <strong style="color:#4ADE80">${escapeHtml(a.leader_nick)}</strong></span>` : '<span style="color:var(--text-muted)">Ставок пока нет</span>'}
+                      </div>
+                      <div style="display:flex;gap:8px;margin-top:auto;padding-top:10px">
+                        ${
+                          isActive
+                            ? `<button class="btn btn-primary btn-sm" style="flex:1" data-action="open-bid-modal" data-id="${escapeHtml(a.id)}">Ставка от ${formatCompactPrice(nextMin)}</button>`
+                            : `<button class="btn btn-secondary btn-sm" style="flex:1" data-action="open-bid-modal" data-id="${escapeHtml(a.id)}">История ставок</button>`
+                        }
+                      </div>
+                    </div>
+                  </article>`;
+              })
+              .join('')}
+          </div>`
+        : `<div class="empty-state">
+             <h3>Активных аукционов пока нет</h3>
+             <p>Выставьте редкий аксессуар, сет -90 или бизнес на торги — игроки смогут перебивать ставки с уведомлениями в Telegram.</p>
+             <button class="btn btn-primary" data-action="open-create-auction">${icon('plus', 15)}<span>Создать первый аукцион</span></button>
+           </div>`
+    }
+  `;
+}
+
+export function renderCreateAuctionModal() {
+  const srvOpts = SERVERS.filter((s) => s.id !== 'all')
+    .map((s) => `<option value="${s.id}" ${state.user?.serverId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`)
+    .join('');
+  const catOpts = CATEGORIES.filter((c) => c.id !== 'all')
+    .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
+    .join('');
+
+  return `
+    <div class="modal" style="max-width:560px">
+      <button class="modal-close" data-action="close-modal" aria-label="Закрыть">${icon('close', 18)}</button>
+      <div class="modal-body" style="padding:24px">
+        <h2 style="font-family:var(--font-display);font-size:18px;margin-bottom:4px">⚡ Создать аукцион</h2>
+        <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px">При перебитии ставки в последние 3 минуты таймер автоматически продлевается на 5 минут (анти-снайпер).</p>
+        <form id="create-auction-form" class="form-stack">
+          <label class="field">
+            <span>Название лота *</span>
+            <input type="text" class="input" name="title" placeholder="Например: Магический шар +16 с нашивкой Защита" required />
+          </label>
+          <div class="calc-grid-2">
+            <label class="field"><span>Сервер</span><select class="select" name="serverId">${srvOpts}</select></label>
+            <label class="field"><span>Категория</span><select class="select" name="category">${catOpts}</select></label>
+          </div>
+          <div class="calc-grid-2">
+            <label class="field"><span>Стартовая цена (SA$) *</span><input type="number" class="input" name="startPrice" placeholder="500000000" min="1" required /></label>
+            <label class="field"><span>Шаг ставки (SA$) *</span><input type="number" class="input" name="stepPrice" value="25000000" min="1" required /></label>
+          </div>
+          <div class="calc-grid-2">
+            <label class="field"><span>Блиц-выкуп (SA$, 0 = без блица)</span><input type="number" class="input" name="buyoutPrice" placeholder="1500000000" min="0" /></label>
+            <label class="field">
+              <span>Длительность торгов</span>
+              <select class="select" name="durationHours">
+                <option value="6">6 часов</option>
+                <option value="12">12 часов</option>
+                <option value="24" selected>24 часа</option>
+                <option value="48">48 часов</option>
+                <option value="72">72 часа</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Фотография лота (необязательно)</span>
+            <input type="file" class="input" id="auction-image-input" accept="image/*" />
+            <input type="hidden" name="image" id="auction-image-url" value="" />
+          </label>
+          <label class="field">
+            <span>Описание (заточка, нашивки, условия передачи)</span>
+            <textarea class="textarea" name="description" rows="3" placeholder="Передача через Vice City или на сервере..."></textarea>
+          </label>
+          <button type="submit" class="btn btn-primary" style="width:100%">Запустить аукцион</button>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderAuctionBidModal(auctionId) {
+  const a = state.auctions.find((x) => x.id === auctionId);
+  if (!a) return '';
+  const isActive = a.status === 'active' && a.ends_at > Math.floor(Date.now() / 1000);
+  const nextMin = a.bids_count > 0 ? a.current_bid + a.step_price : a.start_price;
+  const bids = a.bids || [];
+
+  return `
+    <div class="modal" style="max-width:480px">
+      <button class="modal-close" data-action="close-modal" aria-label="Закрыть">${icon('close', 18)}</button>
+      <div class="modal-body" style="padding:24px">
+        <div style="font-size:12px;color:var(--text-secondary)">${escapeHtml(getServerById(a.server_id).name)} · Продавец: ${escapeHtml(a.seller_nick)}</div>
+        <h2 style="font-family:var(--font-display);font-size:17px;margin:4px 0 12px">${escapeHtml(a.title)}</h2>
+
+        <div class="eco-results" style="margin-bottom:14px">
+          <div class="mini-stat"><div class="mini-stat-label">Текущая цена</div><div class="mini-stat-value tabular">${formatCompactPrice(a.bids_count > 0 ? a.current_bid : a.start_price)}</div></div>
+          <div class="mini-stat"><div class="mini-stat-label">Осталось</div><div class="mini-stat-value tabular">${isActive ? formatCountdown(a.ends_at) : 'Завершён'}</div></div>
+        </div>
+
+        ${
+          isActive
+            ? `<form id="auction-bid-form" data-auction-id="${escapeHtml(a.id)}" class="form-stack" style="margin-bottom:16px">
+                 <label class="field">
+                   <span>Ваша ставка (SA$, минимум ${formatExactNumber(nextMin)})</span>
+                   <input type="number" class="input" name="amount" value="${nextMin}" min="${nextMin}" step="${a.step_price}" required />
+                 </label>
+                 <div style="display:flex;gap:8px">
+                   <button type="submit" class="btn btn-primary" style="flex:1">Сделать ставку</button>
+                   ${
+                     a.buyout_price > 0
+                       ? `<button type="button" class="btn btn-secondary" data-action="auction-buyout" data-id="${escapeHtml(a.id)}" style="border-color:var(--accent-gold);color:var(--accent-gold)">Блиц ${formatCompactPrice(a.buyout_price)}</button>`
+                       : ''
+                   }
+                 </div>
+               </form>`
+            : `<div style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);font-size:13px;margin-bottom:14px">
+                 Торги завершены. ${a.leader_nick ? `Победитель: <strong>${escapeHtml(a.leader_nick)}</strong>` : 'Ставок не было.'}
+               </div>`
+        }
+
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;color:var(--text-secondary)">История ставок (${a.bids_count})</div>
+        ${
+          bids.length
+            ? `<div class="cards-stack">
+                 ${bids
+                   .map(
+                     (b) => `
+                   <div class="sniper-item">
+                     <strong>${escapeHtml(b.bidder_nick)}</strong>
+                     <span class="tabular" style="color:#4ADE80;font-weight:700">${formatCompactPrice(b.amount)}</span>
+                   </div>`
+                   )
+                   .join('')}
+               </div>`
+            : '<div style="font-size:12.5px;color:var(--text-muted)">Пока нет ставок — станьте первым!</div>'
+        }
+      </div>
+    </div>
+  `;
+}
+
+// ==================== ANTI-SCAM VIEW & MODAL ====================
+export function renderAntiscamView() {
+  const res = state.antiscamResult;
+  return `
+    <div class="page-head">
+      <div>
+        <h1>🛡️ Анти-Скам база Arizona RP</h1>
+        <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">
+          Проверьте игровой ник или Telegram продавца перед сделкой на ЦР, АБ или Vice City.
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-danger" data-action="open-scam-report-modal">Пожаловаться на развод</button>
+        <button class="btn btn-secondary" data-action="nav" data-view="catalog">В каталог</button>
+      </div>
+    </div>
+
+    <section class="panel" style="margin-bottom:20px">
+      <form id="antiscam-search-form" style="display:flex;gap:10px;flex-wrap:wrap">
+        <input type="text" class="input" name="q" value="${escapeHtml(state.antiscamQuery)}" placeholder="Введите Nick_Name или @telegram продавца..." style="flex:1;min-width:240px" required />
+        <button type="submit" class="btn btn-primary">${icon('shield', 15)}<span>Проверить</span></button>
+      </form>
+
+      ${
+        res && res.query
+          ? `<div class="antiscam-result ${res.risk}">
+               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                 <div>
+                   <div style="font-size:16px;font-weight:700">${escapeHtml(res.query)}</div>
+                   <div style="font-size:12.5px;color:var(--text-secondary);margin-top:2px">
+                     ${
+                       res.found_user
+                         ? `Зарегистрирован на площадке · ${escapeHtml(getServerById(res.found_user.server_id).short)} · Лотов: ${res.listings_count}`
+                         : `Не найден среди зарегистрированных пользователей · Лотов: ${res.listings_count}`
+                     }
+                   </div>
+                 </div>
+                 <span class="delta-pill ${res.risk === 'clean' ? 'delta-good' : 'delta-high'}">
+                   ${res.risk === 'clean' ? '✓ Жалоб не найдено' : res.risk === 'warning' ? `⚠ 1 жалоба` : `⛔ Опасно (${res.reports.length} жалоб)`}
+                 </span>
+               </div>
+               ${
+                 res.reports.length
+                   ? `<div class="cards-stack" style="margin-top:12px">
+                        ${res.reports
+                          .map(
+                            (r) => `
+                          <div class="sniper-item" style="align-items:flex-start">
+                            <div>
+                              <strong>${escapeHtml(r.target_nick)}</strong> ${r.target_tg ? `<span style="color:var(--text-muted)">@${escapeHtml(r.target_tg)}</span>` : ''} · <span class="tag-chip">${escapeHtml(getServerById(r.server_id).short)}</span>
+                              <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">${escapeHtml(r.reason)}</div>
+                              ${r.proof_url ? `<a href="${escapeHtml(r.proof_url)}" target="_blank" rel="noopener" style="font-size:12px;color:#38BDF8;display:inline-block;margin-top:4px">Открыть доказательство →</a>` : ''}
+                            </div>
+                          </div>`
+                          )
+                          .join('')}
+                      </div>`
+                   : ''
+               }
+             </div>`
+          : ''
+      }
+    </section>
+
+    <h2 style="font-size:16px;margin-bottom:12px">Последние жалобы игроков (${state.antiscamRecent.length})</h2>
+    ${
+      state.antiscamRecent.length
+        ? `<div class="cards-stack">
+            ${state.antiscamRecent
+              .map(
+                (r) => `
+              <div class="search-card">
+                <div class="search-card-head">
+                  <div>
+                    <strong style="font-size:15px">${escapeHtml(r.target_nick)}</strong>
+                    ${r.target_tg ? `<span style="font-size:12.5px;color:var(--text-muted);margin-left:6px">@${escapeHtml(r.target_tg)}</span>` : ''}
+                  </div>
+                  <span class="tag-chip">${escapeHtml(getServerById(r.server_id).short)}</span>
+                </div>
+                <p style="font-size:13px;color:var(--text-secondary);margin:4px 0">${escapeHtml(r.reason)}</p>
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-muted)">
+                  <span>Отправил: ${escapeHtml(r.reporter_nick)}</span>
+                  ${r.proof_url ? `<a href="${escapeHtml(r.proof_url)}" target="_blank" rel="noopener" style="color:#38BDF8">Скриншот / фрапс →</a>` : ''}
+                </div>
+              </div>`
+              )
+              .join('')}
+          </div>`
+        : `<div class="empty-state">
+             <h3>База жалоб пока чиста</h3>
+             <p>Если вы столкнулись с разводом на ЦР, АБ или при переносе через VC — добавьте запись, чтобы предупредить других игроков.</p>
+           </div>`
+    }
+  `;
+}
+
+export function renderScamReportModal() {
+  const srvOpts = SERVERS.map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('');
+  return `
+    <div class="modal" style="max-width:500px">
+      <button class="modal-close" data-action="close-modal" aria-label="Закрыть">${icon('close', 18)}</button>
+      <div class="modal-body" style="padding:24px">
+        <h2 style="font-family:var(--font-display);font-size:18px;margin-bottom:14px">🛡️ Пожаловаться на развод</h2>
+        <form id="scam-report-form" class="form-stack">
+          <label class="field">
+            <span>Игровой ник нарушителя (Nick_Name) *</span>
+            <input type="text" class="input" name="targetNick" placeholder="Scammer_Nick" required />
+          </label>
+          <div class="calc-grid-2">
+            <label class="field"><span>Telegram (@username)</span><input type="text" class="input" name="targetTg" placeholder="@username" /></label>
+            <label class="field"><span>Сервер</span><select class="select" name="serverId">${srvOpts}</select></label>
+          </div>
+          <label class="field">
+            <span>Подробности ситуации *</span>
+            <textarea class="textarea" name="reason" rows="3" placeholder="Опишите, на что и как обманул игрок..." required></textarea>
+          </label>
+          <label class="field">
+            <span>Ссылка на фрапс / скрин (или загрузите ниже)</span>
+            <input type="text" class="input" name="proofUrl" id="scam-proof-url" placeholder="https://imgur.com/... или загрузите файл" />
+            <input type="file" class="input" id="scam-proof-file" accept="image/*" style="margin-top:6px" />
+          </label>
+          <button type="submit" class="btn btn-danger" style="width:100%">Добавить в Анти-Скам базу</button>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+// ==================== PUBLIC SHOP / VITRINA VIEW (?shop=Nick) ====================
+export function renderShopView() {
+  const nick = state.shopNick || state.user?.nick || '';
+  const data = state.shopData;
+  const seller = data?.seller;
+  const isOwn = state.user && nick.toLowerCase() === state.user.nick.toLowerCase();
+  const displayNick = seller?.nick || nick || 'Продавец';
+  const srv = getServerById(seller?.server_id || state.user?.serverId || 'vc');
+  const shopUrl = `${window.location.origin}/?shop=${encodeURIComponent(displayNick)}`;
+
+  const localLots = state.listings.filter(
+    (l) => (l.sellerNick || '').toLowerCase() === displayNick.toLowerCase() || (isOwn && l.sellerId === state.user.id)
+  );
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1>🏪 Лавка игрока ${escapeHtml(displayNick)}</h1>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary" data-action="copy-shop-link" data-url="${escapeHtml(shopUrl)}" data-nick="${escapeHtml(displayNick)}">${icon('copy', 15)}<span>Скопировать ссылку на лавку</span></button>
+        <button class="btn btn-secondary" data-action="nav" data-view="catalog">В каталог</button>
+      </div>
+    </div>
+
+    <section class="profile-header-card" style="margin-bottom:20px">
+      <div class="profile-identity">
+        <div class="profile-avatar-lg">${escapeHtml((displayNick[0] || 'A').toUpperCase())}</div>
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h2 style="font-family:var(--font-display);font-size:19px">${escapeHtml(displayNick)}</h2>
+            ${seller?.vip_tier ? `<span class="badge badge-vip">${getTierBadgeLabel(seller.vip_tier)}</span>` : ''}
+            <span class="delta-pill ${(data?.reports_count || 0) === 0 ? 'delta-good' : 'delta-high'}">
+              ${(data?.reports_count || 0) === 0 ? '✓ Чист по Анти-Скаму' : `⚠ Жалоб: ${data.reports_count}`}
+            </span>
+          </div>
+          <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">
+            ${escapeHtml(srv.name)} ${seller?.tg_username ? `· @${escapeHtml(seller.tg_username)}` : ''} · Лотов: ${localLots.length}
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${seller?.tg_username ? `<a href="https://t.me/${escapeHtml(seller.tg_username)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">${icon('telegram', 14)}<span>Написать в ТГ</span></a>` : ''}
+        <button class="btn btn-ghost btn-sm" data-action="copy-vr-shop" data-url="${escapeHtml(shopUrl)}" data-nick="${escapeHtml(displayNick)}">Текст для /vr</button>
+      </div>
+    </section>
+
+    ${
+      localLots.length
+        ? `<div class="listings-grid">${localLots.map(renderListingCard).join('')}</div>`
+        : `<div class="empty-state">
+             <h3>В этой лавке пока нет активных объявлений</h3>
+             <p>Вы можете поделиться ссылкой <code>${escapeHtml(shopUrl)}</code> — все ваши новые лоты появятся здесь автоматически.</p>
+             ${isOwn ? `<button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Добавить первый лот</span></button>` : ''}
+           </div>`
+    }
   `;
 }
