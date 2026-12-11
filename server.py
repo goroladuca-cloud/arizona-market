@@ -574,6 +574,14 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             if not tg_id or not query:
                 self.send_json(400, {"error": "Войдите через Telegram и укажите название предмета"})
                 return
+            # Enforce VIP sniper quota (Free: 2, VIP: 5, VIP Pro: 15, VIP Plus: unlimited)
+            w = get_or_create_wallet(tg_id)
+            tier = (w.get("vip_tier") or "").lower()
+            max_alerts = {"vip": 5, "vip_pro": 15, "vip_plus": 999}.get(tier, 2)
+            cur_alerts = list_price_alerts(tg_id)
+            if len(cur_alerts) >= max_alerts:
+                self.send_json(403, {"error": f"Лимит снайперов для вашего тарифа ({max_alerts} шт.). Подключите VIP / VIP Pro / VIP Plus для расширения лимита!"})
+                return
             rec = create_price_alert(
                 tg_id=tg_id,
                 query=query,
