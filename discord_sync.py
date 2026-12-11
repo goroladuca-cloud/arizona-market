@@ -918,7 +918,160 @@ def bootstrap_discord_server() -> dict:
             },
         )
 
+    # 10. Giveaways channel (#🎉-розыгрыши) inside СООБЩЕСТВО (Item 8)
+    gw_ch, created_gw = ensure_text_ch(
+        "🎉-розыгрыши",
+        comm_cat,
+        support_pub_ow,
+        "Официальные розыгрыши VIP, AM-баланса и призов от Arizona RP Market.",
+        "розыгрыши",
+    )
+    if gw_ch and created_gw:
+        _discord_req(
+            "POST",
+            f"/channels/{gw_ch}/messages",
+            {
+                "embeds": [{
+                    "title": "🎉 Розыгрыши Arizona RP Market",
+                    "description": "Здесь администрация запускает розыгрыши **VIP Plus**, **AM-баланса** и игровых призов!\nНажимайте кнопку **«🎉 Участвовать»** под активным розыгрышем.",
+                    "color": 0xEC4899,
+                }]
+            },
+        )
+
+    # 11. Reputation Check button inside existing #анти-скам (Item 9)
+    antiscam_ch = _resolve_channel_id(channels, "анти-скам")
+    if antiscam_ch:
+        ok_am, _, amsgs = _discord_req("GET", f"/channels/{antiscam_ch}/messages?limit=10")
+        has_rep_btn = ok_am and isinstance(amsgs, list) and any(
+            (m.get("author") or {}).get("id") == bot_id and m.get("components")
+            for m in amsgs
+        )
+        if not has_rep_btn:
+            _discord_req(
+                "POST",
+                f"/channels/{antiscam_ch}/messages",
+                {
+                    "embeds": [{
+                        "title": "🔍 Проверка репутации и Анти-Скам база",
+                        "description": (
+                            "Перед сделкой нажмите кнопку ниже и введите **RP-ник** или **@Telegram** игрока — "
+                            "бот проверит его по базе сайта Arizona RP Market (сделки, статус `✅`, VIP и жалобы на скам)."
+                        ),
+                        "color": 0xE62E4D,
+                    }],
+                    "components": [{
+                        "type": 1,
+                        "components": [{
+                            "type": 2,
+                            "style": 1,
+                            "label": "🔍 Проверить игрока по базе",
+                            "custom_id": "antiscam_check_btn",
+                        }],
+                    }],
+                },
+            )
+            log.append("Posted reputation check panel in #анти-скам")
+
+    # 12. Native Discord AutoMod Rules: Anti-Phishing / Anti-Invites + Mention Spam (Item 10)
+    try:
+        ok_rules, _, existing_rules = _discord_req("GET", f"/guilds/{guild_id}/auto-moderation/rules")
+        rule_names = {(r.get("name") or "").lower() for r in (existing_rules if ok_rules and isinstance(existing_rules, list) else [])}
+        log_ch_id = _resolve_channel_id(channels, "логи-сервера")
+        exempt_roles = [r for r in (admin_rid, mod_rid, curator_rid) if r]
+        actions_base = [{"type": 1, "metadata": {"custom_message": "🛡️ Сообщение заблокировано системой анти-скам и авто-модерации Arizona RP Market."}}]
+        if log_ch_id:
+            actions_base.append({"type": 2, "metadata": {"channel_id": log_ch_id}})
+
+        if "arizona anti-phishing & invites" not in rule_names:
+            ok_r1, _, _ = _discord_req(
+                "POST",
+                f"/guilds/{guild_id}/auto-moderation/rules",
+                {
+                    "name": "Arizona Anti-Phishing & Invites",
+                    "event_type": 1,
+                    "trigger_type": 1,
+                    "trigger_metadata": {
+                        "keyword_filter": [
+                            "discord.gg/*",
+                            "discord.com/invite/*",
+                            "t.me/+*",
+                            "free nitro",
+                            "steamcomm*",
+                            "steamcommunity*",
+                            "airdrop*",
+                            "раздача нитро",
+                        ],
+                        "allow_list": ["discord.gg/H644ffP2Dt"],
+                    },
+                    "actions": actions_base,
+                    "enabled": True,
+                    "exempt_roles": exempt_roles,
+                },
+            )
+            if ok_r1:
+                log.append("Created Discord AutoMod: Anti-Phishing & Invites")
+
+        if "arizona anti-mention spam" not in rule_names:
+            ok_r2, _, _ = _discord_req(
+                "POST",
+                f"/guilds/{guild_id}/auto-moderation/rules",
+                {
+                    "name": "Arizona Anti-Mention Spam",
+                    "event_type": 1,
+                    "trigger_type": 5,
+                    "trigger_metadata": {"mention_total_limit": 5},
+                    "actions": actions_base,
+                    "enabled": True,
+                    "exempt_roles": exempt_roles,
+                },
+            )
+            if ok_r2:
+                log.append("Created Discord AutoMod: Anti-Mention Spam")
+    except Exception:
+        pass
+
     return {"ok": True, "actions": log}
+
+
+def start_discord_giveaway(prize: str, winners_count: int = 1) -> tuple[bool, str]:
+    """Posts a live Giveaway with Join / Finish buttons into #🎉-розыгрыши."""
+    cfg = get_discord_config()
+    if not cfg["configured"]:
+        return False, "DISCORD_BOT_TOKEN не настроен"
+    guild_id = cfg["guildId"]
+    channels = _get_guild_channels(guild_id)
+    ch_id = _resolve_channel_id(channels, "розыгрыши")
+    if not ch_id:
+        return False, "Канал #🎉-розыгрыши не найден"
+    gw = db.create_discord_giveaway(ch_id, "", prize, winners_count)
+    gid = gw["id"]
+    ok, st, msg_obj = _discord_req(
+        "POST",
+        f"/channels/{ch_id}/messages",
+        {
+            "embeds": [{
+                "title": f"🎉 РОЗЫГРЫШ · {prize}",
+                "description": (
+                    f"🏆 **Приз:** {prize}\n"
+                    f"👥 **Победителей:** {winners_count}\n\n"
+                    f"Нажми кнопку **«🎉 Участвовать»** ниже — бот запишет тебя в список участников!"
+                ),
+                "color": 0xEC4899,
+                "footer": {"text": f"ID розыгрыша: {gid} · Arizona RP Market"},
+            }],
+            "components": [{
+                "type": 1,
+                "components": [
+                    {"type": 2, "style": 3, "label": "🎉 Участвовать", "custom_id": f"gw_join:{gid}"},
+                    {"type": 2, "style": 2, "label": "🏆 Выбрать победителя (Админ)", "custom_id": f"gw_finish:{gid}"},
+                ],
+            }],
+        },
+    )
+    if ok:
+        return True, f"Розыгрыш «{prize}» опубликован в #🎉-розыгрыши (ID: {gid})!"
+    return False, f"Ошибка Discord API ({st})"
 
 
 def announce_x4_to_discord(title: str = "", message: str = "") -> tuple[bool, str]:
@@ -1128,6 +1281,53 @@ def handle_discord_interaction(payload: dict) -> dict:
             db.delete_private_voice(user_id)
             return _eph("🗑️ Ваша приватная голосовая комната удалена.")
 
+        # 1d) Giveaway Join / Finish (Item 8)
+        if cid.startswith("gw_join:"):
+            gid = cid.split(":", 1)[1]
+            ok_j, cnt, info = db.join_discord_giveaway(gid, user_id, username)
+            if ok_j:
+                return _eph(f"🎉 Вы участвуете в розыгрыше **{info}**! Всего участников: **{cnt}**.")
+            return _eph(f"⚠️ {info}")
+
+        if cid.startswith("gw_finish:"):
+            gid = cid.split(":", 1)[1]
+            gw, winners = db.finish_discord_giveaway(gid)
+            if not gw:
+                return _eph("Розыгрыш не найден.")
+            if not winners:
+                return {"type": 4, "data": {"content": f"🎉 Розыгрыш **{gw['prize']}** завершён — участников не было."}}
+            mentions = ", ".join(f"<@{w['user_discord_id']}>" for w in winners)
+            log_to_discord_admin("🎉 Розыгрыш завершён", f"Приз: **{gw['prize']}**\nПобедитель(и): {mentions}", color=0xEC4899)
+            return {
+                "type": 4,
+                "data": {
+                    "content": f"🏆 **ИТОГИ РОЗЫГРЫША «{gw['prize']}»!**\n\nПоздравляем победителя(ей): {mentions} 🎉\nНапишите в `#поддержка` или админу, чтобы забрать приз!",
+                },
+            }
+
+        # 1e) Reputation Check Modal trigger in #анти-скам (Item 9)
+        if cid == "antiscam_check_btn":
+            return {
+                "type": 9,
+                "data": {
+                    "custom_id": "antiscam_check_modal",
+                    "title": "🔍 Проверка репутации игрока",
+                    "components": [{
+                        "type": 1,
+                        "components": [{
+                            "type": 4,
+                            "custom_id": "target_query",
+                            "label": "RP-ник или @Telegram игрока",
+                            "style": 1,
+                            "min_length": 2,
+                            "max_length": 48,
+                            "placeholder": "Например: Connor_Vercetti или @durov",
+                            "required": True,
+                        }],
+                    }],
+                },
+            }
+
         # 2) Server Selector Dropdown
         if cid in ("select_server_1", "select_server_2"):
             vals = data.get("values") or []
@@ -1273,5 +1473,31 @@ def handle_discord_interaction(payload: dict) -> dict:
                     "content": f"🔒 Тикет закрыт сотрудником <@{user_id}> (+10 баллов). Канал будет удалён через 3 секунды...",
                 },
             }
+
+    # 5 = MODAL_SUBMIT (Reputation check result — Item 9)
+    if itype == 5:
+        data = payload.get("data") or {}
+        if data.get("custom_id") == "antiscam_check_modal":
+            q = ""
+            for row in (data.get("components") or []):
+                for comp in (row.get("components") or []):
+                    if comp.get("custom_id") == "target_query":
+                        q = (comp.get("value") or "").strip()
+            res = db.check_seller_antiscam(q)
+            u = res.get("found_user")
+            reps = res.get("reports") or []
+            risk_label = "🔴 ВЫСОКИЙ РИСК (СКАМ!)" if res["risk"] == "danger" else ("🟡 ЕСТЬ ЖАЛОБА" if res["risk"] == "warning" else "🟢 ЧИСТ (жалоб нет)")
+            lines = [f"🔍 **Проверка игрока:** `{q}`", f"• **Статус Анти-Скама:** {risk_label} (жалоб: `{len(reps)}`)"]
+            if u:
+                lines.append(f"• **На сайте:** {u['rp_nick']} · Сервер `[{u['server_id']}]`")
+                lines.append(f"• **Сделок:** `{u.get('deals_count', 0)}` · Верификация: `{'✅ Да' if u.get('verified') else 'Нет'}`")
+                if u.get("vip_tier"):
+                    lines.append(f"• **VIP-статус:** `{u['vip_tier']}`")
+                lines.append(f"• **Лавка:** {SITE_URL}/?shop={urllib.parse.quote(u['rp_nick'])}")
+            else:
+                lines.append("• **На сайте:** аккаунт не найден (или ещё не регистрировался).")
+            if reps:
+                lines.append(f"• **Последняя жалоба:** {reps[0].get('reason', '')[:160]}")
+            return _eph("\n".join(lines))
 
     return _eph("Команда обработана.")
