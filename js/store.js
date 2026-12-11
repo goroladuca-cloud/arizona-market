@@ -51,8 +51,27 @@ export const state = {
   chats: saved?.chats || structuredClone(INITIAL_CHATS),
   activeChatId: saved?.chats?.[0]?.id || null,
   selectedAnalyticsId: 'an-1',
+  analyticsTab: 'prices', // prices | set90 | vc_arb
   analyticsQuery: '',
   analyticsCategory: 'all',
+  compareIds: [],
+  set90: {
+    head: { itemId: 'nimb', upgrade: 16, patch: 'def3' },
+    face: { itemId: 'netrunner', upgrade: 16, patch: 'def3' },
+    hand: { itemId: 'gauntlet', upgrade: 16, patch: 'def3' },
+    chest: { itemId: 'chain_mah', upgrade: 16, patch: 'def3' },
+    shoulder: { itemId: 'mag_shar', upgrade: 16, patch: 'def3' },
+    back: { itemId: 'rus_axe', upgrade: 16, patch: 'dmg3' },
+    skin: { itemId: 'hikka', upgrade: 12, patch: 'none' },
+    armor: { itemId: 'cult_armor', upgrade: 12, patch: 'none' },
+  },
+  vcArb: {
+    buyServerId: '33',
+    sellServerId: '02',
+    buyPriceSA: 1200000000,
+    sellPriceSA: 1550000000,
+    commPct: 2,
+  },
   filters: {
     serverId: 'all',
     category: 'all',
@@ -62,6 +81,7 @@ export const state = {
     maxPrice: '',
     vcOnly: false,
     verifiedOnly: false,
+    smartTags: [],
     sort: 'newest',
   },
   // Reseller calculator state
@@ -226,6 +246,19 @@ export function getFilteredListings(customFilters = null) {
     }
     if (f.maxPrice !== '' && !Number.isNaN(Number(f.maxPrice))) {
       if (displayVal > Number(f.maxPrice) * 1_000_000) return false;
+    }
+
+    if (f.smartTags && f.smartTags.length) {
+      const hay = [
+        item.title,
+        item.description,
+        ...(item.tags || []),
+        ...Object.values(item.specs || {}),
+      ]
+        .join(' ')
+        .toLowerCase();
+      const matched = f.smartTags.every((t) => hay.includes(t.toLowerCase()));
+      if (!matched) return false;
     }
 
     if (q) {
@@ -407,6 +440,7 @@ export function addListing(payload) {
     vipTier: state.subscription?.tier || (payload.vip ? 'vip' : null),
     autoSendEnabled: Boolean(payload.autoSendEnabled),
     urgent: Boolean(payload.urgent),
+    dailyIncomeSA: Number(payload.dailyIncomeSA) || 0,
     image: payload.images?.[0] || payload.image || '',
     images: Array.isArray(payload.images) ? payload.images : payload.image ? [payload.image] : [],
     artTheme: payload.artTheme || 'crimson',
@@ -417,6 +451,82 @@ export function addListing(payload) {
   state.listings.unshift(newLot);
   notify();
   return newLot;
+}
+
+export function mergeServerListings(rows) {
+  if (!Array.isArray(rows) || !rows.length) return;
+  const existingIds = new Set(state.listings.map((l) => l.id));
+  let changed = false;
+  rows.forEach((r) => {
+    if (existingIds.has(r.id)) return;
+    let meta = {};
+    try {
+      meta = typeof r.meta_json === 'string' ? JSON.parse(r.meta_json || '{}') : (r.meta_json || {});
+    } catch {
+      meta = {};
+    }
+    const sellerId = r.seller_tg_id === state.user?.tgId ? state.user.id : `tg-${r.seller_tg_id}`;
+    if (!state.sellers[sellerId]) {
+      state.sellers[sellerId] = {
+        id: sellerId,
+        nick: r.seller_nick || 'Player',
+        tg: r.seller_tg || '',
+        serverId: r.server_id || 'vc',
+        rating: 0,
+        deals: 0,
+        verified: true,
+        online: true,
+        joined: '2026',
+        bio: '',
+        reviews: [],
+      };
+    }
+    state.listings.push({
+      id: r.id,
+      title: r.title,
+      category: r.category || 'accessories',
+      dealType: r.deal_type || 'sell',
+      serverId: r.server_id || 'vc',
+      vcAvailable: Boolean(meta.vcAvailable ?? r.server_id === 'vc'),
+      priceSA: Number(r.price_sa) || 0,
+      currency: r.currency || 'SA$',
+      sellerId,
+      createdAt: (Number(r.created_at) || Math.floor(Date.now() / 1000)) * 1000,
+      views: 1,
+      vip: Boolean(meta.vip),
+      vipTier: meta.vipTier || null,
+      dailyIncomeSA: Number(meta.dailyIncomeSA) || 0,
+      image: r.image || '',
+      images: Array.isArray(meta.images) && meta.images.length ? meta.images : r.image ? [r.image] : [],
+      specs: meta.specs || {},
+      tags: meta.tags || [],
+      description: r.description || '',
+    });
+    changed = true;
+  });
+  if (changed) notify();
+}
+
+export function toggleCompare(listingId) {
+  const idx = state.compareIds.indexOf(listingId);
+  if (idx >= 0) {
+    state.compareIds.splice(idx, 1);
+    notify();
+    return { added: false, count: state.compareIds.length };
+  }
+  if (state.compareIds.length >= 3) {
+    return { added: false, full: true, count: state.compareIds.length };
+  }
+  state.compareIds.push(listingId);
+  notify();
+  return { added: true, count: state.compareIds.length };
+}
+
+export function toggleSmartTag(tag) {
+  const idx = state.filters.smartTags.indexOf(tag);
+  if (idx >= 0) state.filters.smartTags.splice(idx, 1);
+  else state.filters.smartTags.push(tag);
+  notify();
 }
 
 export function bumpListing(listingId) {
