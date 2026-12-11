@@ -339,7 +339,14 @@ export function loginWithTelegram({ nick, tg, serverId, tgId }) {
     tgId: tgId ? String(tgId) : existing?.tgId || cleanTg.replace('@', ''),
     nick: cleanNick,
     tg: cleanTg,
+    discord: existing?.discord || '',
+    vk: existing?.vk || '',
+    avatar: existing?.avatar || '',
     serverId: serverId || '07',
+    showTg: existing?.showTg ?? true,
+    defaultVc: existing?.defaultVc ?? true,
+    notifyChats: existing?.notifyChats ?? true,
+    notifySearches: existing?.notifySearches ?? true,
     rating: existing?.rating ?? 0,
     deals: existing?.deals ?? 0,
     verified: true,
@@ -353,11 +360,21 @@ export function loginWithTelegram({ nick, tg, serverId, tgId }) {
   notify();
 }
 
-export function updateUserProfile({ nick, serverId, bio }) {
+export function updateUserProfile(patch) {
   if (!state.user) return;
-  if (nick && nick.trim()) state.user.nick = nick.trim();
-  if (serverId) state.user.serverId = serverId;
-  if (typeof bio === 'string') state.user.bio = bio.trim();
+  if (patch.nick && patch.nick.trim()) state.user.nick = patch.nick.trim();
+  if (patch.serverId) state.user.serverId = patch.serverId;
+  if (typeof patch.bio === 'string') state.user.bio = patch.bio.trim();
+  if (typeof patch.discord === 'string') state.user.discord = patch.discord.trim();
+  if (typeof patch.vk === 'string') state.user.vk = patch.vk.trim();
+  if (typeof patch.avatar === 'string') state.user.avatar = patch.avatar;
+  if (typeof patch.showTg === 'boolean') state.user.showTg = patch.showTg;
+  if (typeof patch.defaultVc === 'boolean') state.user.defaultVc = patch.defaultVc;
+  if (typeof patch.notifyChats === 'boolean') state.user.notifyChats = patch.notifyChats;
+  if (typeof patch.notifySearches === 'boolean') state.user.notifySearches = patch.notifySearches;
+  if (patch.defaultCurrency === 'SA$' || patch.defaultCurrency === 'VC$') {
+    state.currency = patch.defaultCurrency;
+  }
   state.sellers[state.user.id] = state.user;
   notify();
 }
