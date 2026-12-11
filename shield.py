@@ -49,6 +49,7 @@ BAD_UA_SIGNATURES = (
 # Paths exempt from the browser bot-check gate (webhooks, health checks, cron, static assets after verify)
 EXEMPT_PREFIXES = (
     "/health",
+    "/assets/",
     "/api/tg-webhook",
     "/api/payments/webhook/",
     "/api/cron/",
