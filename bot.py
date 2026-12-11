@@ -651,8 +651,18 @@ def handle_message(bot: TelegramBot, msg: dict):
         bot.send_message(
             chat_id,
             f"<b>ARIZONA RP MARKET</b>\n\n"
-            f"Сайт: {SITE_URL}",
-            reply_markup={"inline_keyboard": [[{"text": "Открыть сайт", "url": SITE_URL}]]},
+            f"🌐 Сайт: {SITE_URL}\n"
+            f"💬 Discord-сервер: https://discord.gg/H644ffP2Dt\n"
+            f"📢 Telegram-канал: https://t.me/arizona_rp_market_news",
+            reply_markup={
+                "inline_keyboard": [
+                    [{"text": "🌐 Открыть сайт", "url": SITE_URL}],
+                    [
+                        {"text": "💬 Discord-сервер", "url": "https://discord.gg/H644ffP2Dt"},
+                        {"text": "📢 ТГ-канал", "url": "https://t.me/arizona_rp_market_news"},
+                    ],
+                ]
+            },
         )
         return
 
