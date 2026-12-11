@@ -100,6 +100,17 @@ function updatePostPriceVerdict(title, price, currency) {
   }
 }
 
+async function loadPortfolio() {
+  if (!state.user?.tgId) return;
+  try {
+    const r = await fetch(`/api/portfolio?tg_id=${encodeURIComponent(state.user.tgId)}`);
+    if (r.ok) {
+      state.portfolio = await r.json();
+      notify();
+    }
+  } catch { /* ignore */ }
+}
+
 async function loadLeaders() {
   try {
     const r = await fetch('/api/leaders');
@@ -443,7 +454,7 @@ function renderApp() {
   if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
 
   // Restore focus for continuous typing inputs
-  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate', 'arb-buy-sa', 'arb-sell-sa', 'arb-buy-rate', 'arb-sell-rate', 'arb-flight-sa', 'trade-give-cash', 'trade-take-cash'].includes(activeId)) {
+  if (activeId && ['global-search-input', 'analytics-search-input', 'filter-min-price', 'filter-max-price', 'vc-rate-input', 'calc-buy', 'calc-sell', 'calc-rate', 'arb-buy-sa', 'arb-sell-sa', 'arb-buy-rate', 'arb-sell-rate', 'arb-flight-sa', 'trade-give-cash', 'trade-take-cash', 'ench-from', 'ench-to', 'ench-stone', 'ench-amulet', 'ench-base', 'ench-ready'].includes(activeId)) {
     const restored = document.getElementById(activeId);
     if (restored) {
       restored.focus();
@@ -492,7 +503,58 @@ document.addEventListener('click', (e) => {
     state.profileTab = target.dataset.tab;
     if (state.profileTab === 'offers') loadUserOffers();
     if (state.profileTab === 'growth') loadReferralAndSellerProfile();
+    if (state.profileTab === 'portfolio') loadPortfolio();
     notify();
+    return;
+  }
+
+  if (action === 'delete-portfolio-trade') {
+    if (!state.user?.tgId) return;
+    fetch('/api/portfolio/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: target.dataset.id, tgId: state.user.tgId }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.ok) {
+          showToast('Сделка удалена из портфеля');
+          loadPortfolio();
+        }
+      })
+      .catch(() => {});
+    return;
+  }
+
+  if (action === 'drop-lot-price') {
+    if (!state.user?.tgId) return;
+    const lid = target.dataset.id;
+    const oldP = Number(target.dataset.price || 0);
+    const input = prompt(`Новая цена в SA$ (сейчас ${oldP.toLocaleString('ru-RU')} SA$).\nЕсли цена станет ниже — все, кто добавил лот в Избранное, получат алерт в Telegram:`, String(Math.round(oldP * 0.9)));
+    const newP = Number((input || '').replace(/\s+/g, ''));
+    if (!newP || newP <= 0) return;
+    fetch('/api/listings/update-price', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: lid, sellerTgId: state.user.tgId, newPriceSA: newP }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.ok) {
+          const lot = state.listings.find((l) => l.id === lid);
+          if (lot) lot.priceSA = newP;
+          notify();
+          showToast(
+            d.notifiedWatchers > 0
+              ? `📉 Цена обновлена! Уведомлено в Telegram: ${d.notifiedWatchers} чел.`
+              : '📉 Цена обновлена!',
+            'success'
+          );
+        } else {
+          showToast(d.error || 'Не удалось обновить цену');
+        }
+      })
+      .catch(() => showToast('Ошибка сети'));
     return;
   }
 
@@ -628,7 +690,14 @@ document.addEventListener('click', (e) => {
   if (action === 'toggle-fav') {
     e.stopPropagation();
     const added = toggleFavorite(target.dataset.id);
-    showToast(added ? 'Добавлено в избранное' : 'Убрано из избранного', added ? 'success' : 'default');
+    if (state.user?.tgId) {
+      fetch('/api/favorites/watch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ listingId: target.dataset.id, tgId: state.user.tgId, active: added }),
+      }).catch(() => {});
+    }
+    showToast(added ? 'Добавлено в избранное (алерты снижения цены вкл)' : 'Убрано из избранного', added ? 'success' : 'default');
     return;
   }
 
@@ -1240,6 +1309,24 @@ document.addEventListener('input', (e) => {
   } else if (id === 'trade-take-cash') {
     state.tradeCalc.takeCashSA = Number(e.target.value) || 0;
     notify();
+  } else if (id === 'ench-from') {
+    state.enchantCalc.fromLvl = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'ench-to') {
+    state.enchantCalc.toLvl = Number(e.target.value) || 12;
+    notify();
+  } else if (id === 'ench-stone') {
+    state.enchantCalc.stonePriceSA = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'ench-amulet') {
+    state.enchantCalc.amuletPriceSA = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'ench-base') {
+    state.enchantCalc.baseItemPriceSA = Number(e.target.value) || 0;
+    notify();
+  } else if (id === 'ench-ready') {
+    state.enchantCalc.readyMarketPriceSA = Number(e.target.value) || 0;
+    notify();
   } else if (id === 'post-title') {
     const q = (e.target.value || '').trim().toLowerCase();
     const hintsEl = document.getElementById('post-smart-hints');
@@ -1296,6 +1383,12 @@ document.addEventListener('change', (e) => {
   } else if (id === 'arb-sell-srv') {
     state.vcArb.sellServerId = e.target.value;
     state.vcArb.customSellRate = 0;
+    notify();
+  } else if (id === 'ench-addvip') {
+    state.enchantCalc.addVip = e.target.checked;
+    notify();
+  } else if (id === 'pricemap-item-select') {
+    state.priceMapItemId = e.target.value;
     notify();
   } else if (id === 'arb-comm') {
     state.vcArb.commPct = Number(e.target.value) || 2;
@@ -1463,6 +1556,46 @@ document.addEventListener('drop', (e) => {
 // ==================== FORM SUBMISSIONS ====================
 document.addEventListener('submit', async (e) => {
   const form = e.target;
+
+  if (form.id === 'portfolio-add-form') {
+    e.preventDefault();
+    if (!state.user?.tgId) {
+      openModal({ type: 'auth' });
+      return;
+    }
+    const itemName = (document.getElementById('pf-item-name')?.value || '').trim();
+    const buySA = Number(document.getElementById('pf-buy-sa')?.value || 0);
+    const sellSA = Number(document.getElementById('pf-sell-sa')?.value || 0);
+    const commPct = Number(document.getElementById('pf-comm')?.value || 2);
+    if (!itemName || buySA <= 0 || sellSA <= 0) {
+      showToast('Заполните предмет, цену покупки и продажи');
+      return;
+    }
+    try {
+      const r = await fetch('/api/portfolio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tgId: state.user.tgId,
+          itemName,
+          buySA,
+          sellSA,
+          commPct,
+          serverId: state.user.serverId || 'vc',
+        }),
+      });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        showToast('💼 Сделка добавлена в портфель перекупа!', 'success');
+        loadPortfolio();
+      } else {
+        showToast(d.error || 'Ошибка сохранения');
+      }
+    } catch {
+      showToast('Ошибка сети');
+    }
+    return;
+  }
 
   if (form.id === 'offer-price-form') {
     e.preventDefault();
