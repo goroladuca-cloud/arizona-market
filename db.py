@@ -326,6 +326,55 @@ def _init_db_tables():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reseller_trades (
+                id TEXT PRIMARY KEY,
+                tg_id TEXT NOT NULL,
+                item_name TEXT NOT NULL,
+                server_id TEXT NOT NULL DEFAULT 'vc',
+                buy_sa BIGINT NOT NULL,
+                sell_sa BIGINT NOT NULL,
+                comm_pct REAL NOT NULL DEFAULT 2.0,
+                profit_sa BIGINT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS favorite_watches (
+                listing_id TEXT NOT NULL,
+                tg_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (listing_id, tg_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS discord_giveaways (
+                id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                message_id TEXT NOT NULL DEFAULT '',
+                prize TEXT NOT NULL,
+                winners_count INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS discord_giveaway_entries (
+                giveaway_id TEXT NOT NULL,
+                user_discord_id TEXT NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (giveaway_id, user_discord_id)
+            )
+            """
+        )
         # Safe migration for existing SQLite DBs missing meta_json
         if not _USE_PG:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(listings)").fetchall()]
@@ -1456,6 +1505,168 @@ def add_discord_activity_xp(user_discord_id, username="", delta=15):
             )
         conn.commit()
     return {"xp": new_xp, "rank": new_rank, "promoted": new_rank != old_rank}
+
+
+# ==================== RESELLER PORTFOLIO (P&L TRACKER — ITEM 1) ====================
+
+def add_reseller_trade(tg_id, item_name, buy_sa, sell_sa, comm_pct=2.0, server_id="vc"):
+    init_db()
+    tid = f"trd-{secrets.token_hex(4)}"
+    now = int(time.time())
+    buy_v = max(0, int(buy_sa))
+    sell_v = max(0, int(sell_sa))
+    comm = max(0.0, min(20.0, float(comm_pct)))
+    net_sell = int(round(sell_v * (1.0 - comm / 100.0)))
+    profit = net_sell - buy_v
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO reseller_trades (id, tg_id, item_name, server_id, buy_sa, sell_sa, comm_pct, profit_sa, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (tid, str(tg_id), str(item_name)[:100], str(server_id or "vc"), buy_v, sell_v, comm, profit, now),
+        )
+        conn.commit()
+    return {
+        "id": tid,
+        "tg_id": str(tg_id),
+        "item_name": str(item_name)[:100],
+        "server_id": str(server_id or "vc"),
+        "buy_sa": buy_v,
+        "sell_sa": sell_v,
+        "comm_pct": comm,
+        "profit_sa": profit,
+        "created_at": now,
+    }
+
+
+def list_reseller_trades(tg_id, limit=50):
+    init_db()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM reseller_trades WHERE tg_id = ? ORDER BY created_at DESC LIMIT ?",
+            (str(tg_id), int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_reseller_trade(trade_id, tg_id):
+    init_db()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM reseller_trades WHERE id = ? AND tg_id = ?",
+            (str(trade_id), str(tg_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# ==================== FAVORITE PRICE DROP WATCHES (ITEM 7) ====================
+
+def set_favorite_watch(listing_id, tg_id, active=True):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        if active:
+            conn.execute(
+                """
+                INSERT INTO favorite_watches (listing_id, tg_id, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(listing_id, tg_id) DO NOTHING
+                """,
+                (str(listing_id), str(tg_id), now),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM favorite_watches WHERE listing_id = ? AND tg_id = ?",
+                (str(listing_id), str(tg_id)),
+            )
+        conn.commit()
+    return True
+
+
+def update_listing_price_db(listing_id, seller_tg_id, new_price_sa):
+    """Updates listing price and returns (listing_dict, old_price, watcher_tg_ids)."""
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM listings WHERE id = ? AND seller_tg_id = ?",
+            (str(listing_id), str(seller_tg_id)),
+        ).fetchone()
+        if not row:
+            return None, 0, []
+        old_price = int(row["price_sa"])
+        new_p = max(1, int(new_price_sa))
+        conn.execute("UPDATE listings SET price_sa = ? WHERE id = ?", (new_p, str(listing_id)))
+        watchers = conn.execute(
+            "SELECT tg_id FROM favorite_watches WHERE listing_id = ?",
+            (str(listing_id),),
+        ).fetchall()
+        updated = conn.execute("SELECT * FROM listings WHERE id = ?", (str(listing_id),)).fetchone()
+        conn.commit()
+    return dict(updated), old_price, [str(w["tg_id"]) for w in watchers if str(w["tg_id"]) != str(seller_tg_id)]
+
+
+# ==================== DISCORD GIVEAWAYS (ITEM 8) ====================
+
+def create_discord_giveaway(channel_id, message_id, prize, winners_count=1):
+    init_db()
+    gid = f"gw-{secrets.token_hex(4)}"
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO discord_giveaways (id, channel_id, message_id, prize, winners_count, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'active', ?)
+            """,
+            (gid, str(channel_id), str(message_id), str(prize)[:180], max(1, int(winners_count)), now),
+        )
+        conn.commit()
+    return {"id": gid, "channel_id": str(channel_id), "message_id": str(message_id), "prize": str(prize)[:180], "winners_count": max(1, int(winners_count)), "status": "active"}
+
+
+def join_discord_giveaway(gw_id, user_discord_id, username=""):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        gw = conn.execute("SELECT * FROM discord_giveaways WHERE id = ?", (str(gw_id),)).fetchone()
+        if not gw or gw["status"] != "active":
+            return False, 0, "Розыгрыш уже завершён или не найден."
+        conn.execute(
+            """
+            INSERT INTO discord_giveaway_entries (giveaway_id, user_discord_id, username, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(giveaway_id, user_discord_id) DO NOTHING
+            """,
+            (str(gw_id), str(user_discord_id), str(username)[:64], now),
+        )
+        cnt = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM discord_giveaway_entries WHERE giveaway_id = ?",
+            (str(gw_id),),
+        ).fetchone()
+        conn.commit()
+    return True, int(cnt["cnt"]) if cnt else 1, gw["prize"]
+
+
+def finish_discord_giveaway(gw_id):
+    import random
+    init_db()
+    with get_conn() as conn:
+        gw = conn.execute("SELECT * FROM discord_giveaways WHERE id = ?", (str(gw_id),)).fetchone()
+        if not gw:
+            return None, []
+        entries = conn.execute(
+            "SELECT user_discord_id, username FROM discord_giveaway_entries WHERE giveaway_id = ?",
+            (str(gw_id),),
+        ).fetchall()
+        conn.execute("UPDATE discord_giveaways SET status = 'finished' WHERE id = ?", (str(gw_id),))
+        conn.commit()
+    elist = [dict(e) for e in entries]
+    k = min(len(elist), max(1, int(gw["winners_count"] or 1)))
+    winners = random.sample(elist, k) if elist else []
+    gwd = dict(gw)
+    gwd["status"] = "finished"
+    return gwd, winners
 
 
 def load_env_file():
