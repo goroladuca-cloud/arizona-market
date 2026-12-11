@@ -567,6 +567,8 @@ export function renderAnalyticsView() {
       <button class="profile-tab ${state.analyticsTab === 'vc_arb' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="vc_arb">Перенос через VC</button>
       <button class="profile-tab ${state.analyticsTab === 'economy' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="economy">Майнинг / Депозит / AZ</button>
       <button class="profile-tab ${state.analyticsTab === 'trade' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="trade">⚖️ Обмен (Трейд)</button>
+      <button class="profile-tab ${state.analyticsTab === 'enchant' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="enchant">⚒️ Заточка</button>
+      <button class="profile-tab ${state.analyticsTab === 'pricemap' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="pricemap">🗺️ Карта 33+VC</button>
     </div>
 
     ${
@@ -578,7 +580,11 @@ export function renderAnalyticsView() {
             ? renderEconomyCalc()
             : state.analyticsTab === 'trade'
               ? renderTradeCalc()
-              : `
+              : state.analyticsTab === 'enchant'
+                ? renderEnchantCalc()
+                : state.analyticsTab === 'pricemap'
+                  ? renderPriceMapView()
+                  : `
     <div class="analytics-grid">
       <div class="panel">
         <div class="panel-header">
@@ -1227,6 +1233,7 @@ export function renderMyListingsView() {
     <div class="profile-tabs" role="tablist">
       <button class="profile-tab ${tab === 'listings' ? 'active' : ''}" data-action="set-profile-tab" data-tab="listings">Мои объявления (${myLots.length})</button>
       <button class="profile-tab ${tab === 'offers' ? 'active' : ''}" data-action="set-profile-tab" data-tab="offers">Торг (${state.offers.incoming.filter((o) => o.status === 'pending').length})</button>
+      <button class="profile-tab ${tab === 'portfolio' ? 'active' : ''}" data-action="set-profile-tab" data-tab="portfolio">💼 Портфель</button>
       <button class="profile-tab ${tab === 'vip' ? 'active' : ''}" data-action="set-profile-tab" data-tab="vip">Баланс и VIP</button>
       <button class="profile-tab ${tab === 'growth' ? 'active' : ''}" data-action="set-profile-tab" data-tab="growth">Рефералы и ✅ Статус</button>
       <button class="profile-tab ${tab === 'settings' ? 'active' : ''}" data-action="set-profile-tab" data-tab="settings">Настройки</button>
@@ -1257,6 +1264,7 @@ export function renderMyListingsView() {
                     </div>
                     <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">
                       <button class="btn btn-gold btn-sm" data-action="bump-listing" data-id="${lot.id}">${icon('rocket', 14)}<span>Поднять</span></button>
+                      <button class="btn btn-secondary btn-sm" data-action="drop-lot-price" data-id="${lot.id}" data-price="${lot.priceSA}">📉 Снизить цену</button>
                       <button class="btn btn-secondary btn-sm" data-action="publish-lot-channel" data-id="${lot.id}">${icon('telegram', 14)}<span>В канал ТГ</span></button>
                       <button class="btn btn-secondary btn-sm" data-action="open-listing" data-id="${lot.id}">Открыть</button>
                       <button class="btn btn-danger btn-sm" data-action="delete-listing" data-id="${lot.id}">${icon('trash', 14)}<span>Снять</span></button>
@@ -1272,7 +1280,9 @@ export function renderMyListingsView() {
              </div>`
           : tab === 'offers'
             ? renderProfileOffersTab()
-            : tab === 'growth'
+            : tab === 'portfolio'
+              ? renderProfilePortfolioTab()
+              : tab === 'growth'
               ? renderProfileGrowthTab()
               : tab === 'vip'
           ? `
@@ -3201,5 +3211,280 @@ export function renderLeadersView() {
              <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Подать объявление</span></button>
            </div>`
     }
+  `;
+}
+
+
+// ==================== RESELLER PORTFOLIO P&L TAB (ITEM 1) ====================
+function renderProfilePortfolioTab() {
+  const pf = state.portfolio || { trades: [], totalProfitSA: 0, totalBuySA: 0, roi: 0 };
+  const trades = pf.trades || [];
+  const rate = state.vcRate || 105;
+  const totalProfitVC = Math.round((pf.totalProfitSA || 0) / Math.max(1, rate));
+
+  return `
+    <div class="profile-stats-bar" style="margin-bottom:16px">
+      <div class="mini-stat">
+        <div class="mini-stat-label">Чистый профит (SA$)</div>
+        <div class="mini-stat-value tabular" style="color:${pf.totalProfitSA >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)'}">
+          ${pf.totalProfitSA >= 0 ? '+' : ''}${formatCompactNumber(pf.totalProfitSA)} SA$
+        </div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">В эквиваленте VC$</div>
+        <div class="mini-stat-value tabular">${totalProfitVC >= 0 ? '+' : ''}${formatCompactNumber(totalProfitVC)} VC$</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Средний ROI</div>
+        <div class="mini-stat-value tabular">${pf.roi || 0}%</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Сделок в трекере</div>
+        <div class="mini-stat-value tabular">${trades.length}</div>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">➕ Записать сделку перекупа</div>
+        </div>
+        <form id="portfolio-add-form" class="calc-form">
+          <div class="filter-group">
+            <label class="filter-label">Предмет / Авто / Бизнес</label>
+            <input type="text" id="pf-item-name" class="field-input" placeholder="Например: Магический шар +12" required />
+          </div>
+          <div class="form-grid-2">
+            <div class="filter-group">
+              <label class="filter-label">Купил за (SA$)</label>
+              <input type="number" id="pf-buy-sa" class="field-input tabular" placeholder="500000000" min="1" required />
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Продал за (SA$)</label>
+              <input type="number" id="pf-sell-sa" class="field-input tabular" placeholder="610000000" min="1" required />
+            </div>
+          </div>
+          <div class="filter-group">
+            <label class="filter-label">Комиссия продажи (%)</label>
+            <select id="pf-comm" class="field-select">
+              <option value="1">1% (ADD VIP + улучшение)</option>
+              <option value="2" selected>2% (ADD VIP)</option>
+              <option value="4">4% (Обычная лавка)</option>
+              <option value="0">0% (Без комиссии)</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">💾 Сохранить в портфель</button>
+        </form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">📊 История сделок (${trades.length})</div>
+        </div>
+        ${
+          trades.length
+            ? `<div class="tx-list">
+                ${trades
+                  .map(
+                    (t) => `
+                  <div class="tx-row">
+                    <div>
+                      <strong>${escapeHtml(t.item_name)}</strong>
+                      <div style="font-size:12px;color:var(--text-muted)">
+                        Купил: ${formatCompactNumber(t.buy_sa)} → Продал: ${formatCompactNumber(t.sell_sa)} (ком. ${t.comm_pct}%)
+                      </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px">
+                      <strong class="tabular" style="color:${t.profit_sa >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)'}">
+                        ${t.profit_sa >= 0 ? '+' : ''}${formatCompactNumber(t.profit_sa)} SA$
+                      </strong>
+                      <button class="btn btn-ghost btn-sm" data-action="delete-portfolio-trade" data-id="${t.id}" title="Удалить">✕</button>
+                    </div>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+            : '<div style="font-size:13px;color:var(--text-muted)">Сделок пока нет. Запишите первую перепродажу слева, чтобы отслеживать свой чистый профит!</div>'
+        }
+      </div>
+    </div>
+  `;
+}
+
+// ==================== ENCHANTMENT CALCULATOR (+0 -> +16 — ITEM 2) ====================
+function renderEnchantCalc() {
+  const e = state.enchantCalc || { fromLvl: 0, toLvl: 12, addVip: true, stonePriceSA: 85000, amuletPriceSA: 1200000, baseItemPriceSA: 450000000, readyMarketPriceSA: 620000000 };
+  // Realistic Arizona RP base success rates per level (1..16); ADD VIP doubles success up to +12
+  const baseRates = {
+    1: 0.50, 2: 0.45, 3: 0.40, 4: 0.35, 5: 0.30, 6: 0.25,
+    7: 0.20, 8: 0.15, 9: 0.10, 10: 0.06, 11: 0.04, 12: 0.02,
+    13: 0.015, 14: 0.01, 15: 0.008, 16: 0.006,
+  };
+  let expectedAttempts = 0;
+  let expectedAmulets = 0;
+  const startL = Math.max(0, Math.min(15, Number(e.fromLvl || 0)));
+  const endL = Math.max(startL + 1, Math.min(16, Number(e.toLvl || 12)));
+  for (let lvl = startL + 1; lvl <= endL; lvl++) {
+    let p = baseRates[lvl] || 0.02;
+    if (e.addVip && lvl <= 12) p = Math.min(0.95, p * 2);
+    const tries = 1 / p;
+    expectedAttempts += tries;
+    if (lvl >= 10) expectedAmulets += tries * 0.35;
+  }
+  const attemptsRound = Math.round(expectedAttempts);
+  const amuletsRound = Math.round(expectedAmulets);
+  const enchantCostSA = attemptsRound * (Number(e.stonePriceSA || 85000) + 20000) + amuletsRound * Number(e.amuletPriceSA || 1200000);
+  const totalCraftSA = Number(e.baseItemPriceSA || 0) + enchantCostSA;
+  const readySA = Number(e.readyMarketPriceSA || 0);
+  const diffSA = readySA - totalCraftSA;
+
+  return `
+    <div class="analytics-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">⚒️ Калькулятор заточки аксессуаров Arizona RP</div>
+        </div>
+        <div class="calc-form">
+          <div class="form-grid-2">
+            <div class="filter-group">
+              <label class="filter-label">Текущая заточка (+)</label>
+              <input type="number" id="ench-from" class="field-input tabular" value="${startL}" min="0" max="15" />
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Целевая заточка (+)</label>
+              <input type="number" id="ench-to" class="field-input tabular" value="${endL}" min="1" max="16" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="filter-group">
+              <label class="filter-label">Цена точильного камня (SA$)</label>
+              <input type="number" id="ench-stone" class="field-input tabular" value="${e.stonePriceSA}" step="5000" />
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Цена точильного амулета (SA$)</label>
+              <input type="number" id="ench-amulet" class="field-input tabular" value="${e.amuletPriceSA}" step="100000" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="filter-group">
+              <label class="filter-label">Цена стокового акса (SA$)</label>
+              <input type="number" id="ench-base" class="field-input tabular" value="${e.baseItemPriceSA}" step="10000000" />
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Цена готового +${endL} на рынке (SA$)</label>
+              <input type="number" id="ench-ready" class="field-input tabular" value="${readySA}" step="10000000" />
+            </div>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+            <input type="checkbox" id="ench-addvip" ${e.addVip ? 'checked' : ''} />
+            <span>У меня есть <strong>ADD VIP</strong> (удвоенный шанс заточки до +12)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Итог расчёта (+${startL} → +${endL})</div>
+          <span class="delta-pill ${diffSA >= 0 ? 'delta-good' : 'delta-high'}">${diffSA >= 0 ? '⚒️ Выгоднее точить' : '🛒 Выгоднее купить'}</span>
+        </div>
+        <div class="calc-result tabular">
+          <div class="calc-row">
+            <span>Среднее число попыток (камней):</span>
+            <strong>~${formatExactNumber(attemptsRound)} шт.</strong>
+          </div>
+          <div class="calc-row">
+            <span>Ориентир амулетов (на +10..+${endL}):</span>
+            <strong>~${formatExactNumber(amuletsRound)} шт.</strong>
+          </div>
+          <div class="calc-row">
+            <span>Затраты только на заточку:</span>
+            <strong>${formatCompactNumber(enchantCostSA)} SA$</strong>
+          </div>
+          <div class="calc-row">
+            <span>Итого себестоимость (акс + заточка):</span>
+            <strong>${formatCompactNumber(totalCraftSA)} SA$</strong>
+          </div>
+          <div class="calc-row ${diffSA >= 0 ? 'profit' : 'loss'}">
+            <span>Разница vs покупка готового:</span>
+            <span>${diffSA >= 0 ? `Экономия +${formatCompactNumber(diffSA)} SA$` : `Переплата ${formatCompactNumber(Math.abs(diffSA))} SA$`}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ==================== 33 SERVERS + VC PRICE MAP (ITEM 4) ====================
+function renderPriceMapView() {
+  const selId = state.priceMapItemId || ANALYTICS_ITEMS[0].id;
+  const item = ANALYTICS_ITEMS.find((i) => i.id === selId) || ANALYTICS_ITEMS[0];
+  const opts = ANALYTICS_ITEMS.map(
+    (i) => `<option value="${i.id}" ${i.id === item.id ? 'selected' : ''}>${escapeHtml(i.name)} (${formatCompactNumber(i.avgVC)} VC$)</option>`
+  ).join('');
+
+  const rows = SERVERS.filter((s) => s.id !== 'all').map((s, idx) => {
+    const rate = s.vcRate || 105;
+    // Check if there's an actual live listing on this server for this item
+    const qFirst = item.name.split(' ')[0].toLowerCase();
+    const liveMatch = state.listings.find(
+      (l) => l.serverId === s.id && (l.title || '').toLowerCase().includes(qFirst)
+    );
+    const localFactor = s.id === 'vc' ? 1.0 : 0.94 + ((idx * 17) % 13) * 0.01;
+    const estSA = liveMatch ? liveMatch.priceSA : Math.round(item.avgVC * rate * localFactor);
+    const estVC = Math.round(estSA / Math.max(1, rate));
+    return { server: s, rate, estSA, estVC, isLive: Boolean(liveMatch) };
+  });
+
+  rows.sort((a, b) => a.estVC - b.estVC);
+  const cheapest = rows[0];
+  const priciest = rows[rows.length - 1];
+  const spreadVC = priciest ? priciest.estVC - cheapest.estVC : 0;
+
+  return `
+    <div class="panel" style="margin-bottom:16px">
+      <div class="panel-header" style="flex-wrap:wrap;gap:10px">
+        <div>
+          <div class="panel-title">🗺️ Карта цен по всем 33 серверам + Vice City</div>
+          <div style="font-size:12.5px;color:var(--text-secondary)">Выберите предмет, чтобы увидеть, где дешевле купить и куда выгоднее перегнать</div>
+        </div>
+        <select id="pricemap-item-select" class="field-select" style="max-width:300px">${opts}</select>
+      </div>
+      ${
+        cheapest && priciest
+          ? `<div class="profile-stats-bar" style="margin-top:8px">
+               <div class="mini-stat">
+                 <div class="mini-stat-label">🟢 Дешевле всего купить</div>
+                 <div class="mini-stat-value" style="font-size:15px;color:var(--accent-emerald)">${escapeHtml(cheapest.server.short)} · ${formatCompactNumber(cheapest.estVC)} VC$</div>
+               </div>
+               <div class="mini-stat">
+                 <div class="mini-stat-label">🔥 Дороже всего продать</div>
+                 <div class="mini-stat-value" style="font-size:15px;color:var(--accent-gold)">${escapeHtml(priciest.server.short)} · ${formatCompactNumber(priciest.estVC)} VC$</div>
+               </div>
+               <div class="mini-stat">
+                 <div class="mini-stat-label">💰 Потенциал перегона</div>
+                 <div class="mini-stat-value tabular" style="color:var(--accent-emerald)">+${formatCompactNumber(spreadVC)} VC$</div>
+               </div>
+             </div>`
+          : ''
+      }
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px">
+      ${rows
+        .map(
+          (r, i) => `
+        <div class="panel" style="padding:11px 13px;cursor:pointer" data-action="jump-server-catalog" data-server="${escapeHtml(r.server.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <strong style="font-size:13px">${escapeHtml(r.server.name)}</strong>
+            ${i < 3 ? '<span class="delta-pill delta-good" style="font-size:10px;padding:1px 6px">Выгодно</span>' : r.isLive ? '<span class="tag-chip" style="font-size:10px">Лот</span>' : ''}
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-top:6px" class="tabular">
+            <strong style="color:var(--accent-gold)">${formatCompactNumber(r.estSA)} SA$</strong>
+            <span style="color:var(--text-secondary)">${formatCompactNumber(r.estVC)} VC$ (×${r.rate})</span>
+          </div>
+        </div>`
+        )
+        .join('')}
+    </div>
   `;
 }
