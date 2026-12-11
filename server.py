@@ -8,21 +8,33 @@ import socketserver
 import sys
 import threading
 import urllib.parse
+import urllib.request
 
 from db import (
+    check_seller_antiscam,
     confirm_auth_session,
+    create_auction,
     create_auth_session,
     create_db_listing,
+    create_price_alert,
+    create_scam_report,
     delete_db_listing,
+    delete_price_alert,
+    find_matching_alerts,
     get_auth_session,
     get_or_create_wallet,
     get_payment_by_external,
+    get_shop_data,
     get_storage_backend,
     init_db,
+    list_auctions,
     list_db_listings,
+    list_price_alerts,
+    list_recent_scam_reports,
     list_user_payments,
     load_env_file,
     mark_payment_paid,
+    place_auction_bid,
     upsert_user,
 )
 from payments import (
@@ -56,6 +68,29 @@ def get_bot_config():
         "configured": bool(token),
         "botUsername": username or "arizonamarket_bot",
     }
+
+
+def notify_telegram_user(tg_id, text: str):
+    """Fire-and-forget Telegram notification via Bot API."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token or not tg_id or not str(tg_id).isdigit():
+        return
+
+    def _send():
+        try:
+            url = f"https://api.telegram.org/bot{token}/sendMessage"
+            body = json.dumps({
+                "chat_id": int(tg_id),
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            }).encode("utf-8")
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+            urllib.request.urlopen(req, timeout=8).read()
+        except Exception:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
 
 
 class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
@@ -150,6 +185,35 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/listings":
             rows = list_db_listings(limit=100)
             self.send_json(200, {"listings": rows, "storage": get_storage_backend()})
+            return
+
+        if parsed.path == "/api/auctions":
+            qs = urllib.parse.parse_qs(parsed.query)
+            srv = (qs.get("server_id") or ["all"])[0]
+            self.send_json(200, {"auctions": list_auctions(server_id=srv, limit=50)})
+            return
+
+        if parsed.path == "/api/alerts":
+            qs = urllib.parse.parse_qs(parsed.query)
+            tg_id = (qs.get("tg_id") or [""])[0].strip()
+            self.send_json(200, {"alerts": list_price_alerts(tg_id) if tg_id else []})
+            return
+
+        if parsed.path == "/api/antiscam/check":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip()
+            self.send_json(200, check_seller_antiscam(q))
+            return
+
+        if parsed.path == "/api/antiscam/recent":
+            self.send_json(200, {"reports": list_recent_scam_reports(limit=25)})
+            return
+
+        if parsed.path == "/api/shop":
+            qs = urllib.parse.parse_qs(parsed.query)
+            nick = (qs.get("nick") or [""])[0].strip()
+            data = get_shop_data(nick)
+            self.send_json(200, data or {"seller": None, "listings": [], "auctions": [], "reports_count": 0})
             return
 
         if parsed.path == "/api/shield/stats":
@@ -278,7 +342,133 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             channel_msg = ""
             if data.get("publishToChannel"):
                 channel_ok, channel_msg = publish_listing_to_channel(rec)
+            # Trigger Telegram Sniper alerts for matching watchers
+            try:
+                matched = find_matching_alerts(rec["title"], rec["server_id"], rec["price_sa"], rec["seller_tg_id"])
+                site_url = os.environ.get("SITE_URL", "https://arizona-market.onrender.com").rstrip("/")
+                price_fmt = f"{int(rec['price_sa']):,}".replace(",", " ")
+                for al in matched:
+                    notify_telegram_user(
+                        al["tg_id"],
+                        f"🎯 <b>Снайпер ЦР/АБ поймал лот!</b>\n\n"
+                        f"📦 <b>{rec['title']}</b>\n"
+                        f"💰 Цена: <b>{price_fmt} SA$</b>\n"
+                        f"🌐 Сервер: <b>{rec['server_id'].upper()}</b>\n"
+                        f"👤 Продавец: <b>{rec['seller_nick']}</b>\n\n"
+                        f"🔗 Открыть: {site_url}",
+                    )
+            except Exception:
+                pass
             self.send_json(200, {"ok": True, "listing": rec, "channelPublished": channel_ok, "channelMessage": channel_msg})
+            return
+
+        if parsed.path == "/api/alerts":
+            data = self.read_json_body(max_bytes=8192) or {}
+            tg_id = str(data.get("tgId") or "").strip()
+            query = str(data.get("query") or "").strip()
+            if not tg_id or not query:
+                self.send_json(400, {"error": "Войдите через Telegram и укажите название предмета"})
+                return
+            rec = create_price_alert(
+                tg_id=tg_id,
+                query=query,
+                server_id=str(data.get("serverId") or "all"),
+                max_price=int(data.get("maxPrice") or 0),
+                currency=str(data.get("currency") or "SA$"),
+            )
+            self.send_json(200, {"ok": True, "alert": rec})
+            return
+
+        if parsed.path == "/api/alerts/delete":
+            data = self.read_json_body(max_bytes=4096) or {}
+            ok = delete_price_alert(str(data.get("id") or ""), str(data.get("tgId") or ""))
+            self.send_json(200, {"ok": ok})
+            return
+
+        if parsed.path == "/api/auctions":
+            data = self.read_json_body(max_bytes=32768) or {}
+            title = str(data.get("title") or "").strip()
+            seller_tg_id = str(data.get("sellerTgId") or "").strip()
+            if not seller_tg_id:
+                self.send_json(401, {"error": "Войдите через Telegram, чтобы создать аукцион"})
+                return
+            if not title or int(data.get("startPrice") or 0) <= 0:
+                self.send_json(400, {"error": "Укажите название лота и стартовую цену"})
+                return
+            auc = create_auction(
+                title=title,
+                category=str(data.get("category") or "accessories"),
+                server_id=str(data.get("serverId") or "vc"),
+                description=str(data.get("description") or ""),
+                image=str(data.get("image") or ""),
+                start_price=int(data.get("startPrice") or 0),
+                step_price=int(data.get("stepPrice") or 1000000),
+                buyout_price=int(data.get("buyoutPrice") or 0),
+                duration_hours=int(data.get("durationHours") or 24),
+                seller_tg_id=seller_tg_id,
+                seller_nick=str(data.get("sellerNick") or "Игрок"),
+                seller_tg=str(data.get("sellerTg") or ""),
+            )
+            self.send_json(200, {"ok": True, "auction": auc})
+            return
+
+        if parsed.path == "/api/auctions/bid":
+            data = self.read_json_body(max_bytes=8192) or {}
+            auc_id = str(data.get("auctionId") or "").strip()
+            bidder_tg_id = str(data.get("bidderTgId") or "").strip()
+            bidder_nick = str(data.get("bidderNick") or "Игрок").strip()
+            if not bidder_tg_id:
+                self.send_json(401, {"error": "Войдите через Telegram, чтобы делать ставки"})
+                return
+            ok, msg, auc, prev_leader = place_auction_bid(
+                auc_id=auc_id,
+                bidder_tg_id=bidder_tg_id,
+                bidder_nick=bidder_nick,
+                amount=int(data.get("amount") or 0),
+                is_buyout=bool(data.get("isBuyout")),
+            )
+            if not ok:
+                self.send_json(400, {"ok": False, "error": msg})
+                return
+            site_url = os.environ.get("SITE_URL", "https://arizona-market.onrender.com").rstrip("/")
+            bid_fmt = f"{int(auc['current_bid']):,}".replace(",", " ")
+            if prev_leader and str(prev_leader) != str(bidder_tg_id):
+                notify_telegram_user(
+                    prev_leader,
+                    f"⚡ <b>Вашу ставку перебили на аукционе!</b>\n\n"
+                    f"🔨 Лот: <b>{auc['title']}</b>\n"
+                    f"💰 Новая ставка: <b>{bid_fmt} SA$</b> (от {bidder_nick})\n\n"
+                    f"🔗 Перебить ставку: {site_url}",
+                )
+            if auc["status"] == "sold":
+                notify_telegram_user(
+                    auc["seller_tg_id"],
+                    f"🏆 <b>Ваш аукцион выкуплен по блиц-цене!</b>\n\n"
+                    f"🔨 Лот: <b>{auc['title']}</b>\n"
+                    f"💰 Сумма: <b>{bid_fmt} SA$</b>\n"
+                    f"👤 Покупатель: <b>{bidder_nick}</b>\n\n"
+                    f"🔗 Перейти на площадку: {site_url}",
+                )
+            self.send_json(200, {"ok": True, "message": msg, "auction": auc})
+            return
+
+        if parsed.path == "/api/antiscam/report":
+            data = self.read_json_body(max_bytes=16384) or {}
+            target_nick = str(data.get("targetNick") or "").strip()
+            reason = str(data.get("reason") or "").strip()
+            if not target_nick or not reason:
+                self.send_json(400, {"error": "Укажите ник нарушителя и описание ситуации"})
+                return
+            rep = create_scam_report(
+                target_nick=target_nick,
+                target_tg=str(data.get("targetTg") or ""),
+                server_id=str(data.get("serverId") or "all"),
+                reason=reason,
+                proof_url=str(data.get("proofUrl") or ""),
+                reporter_tg_id=str(data.get("reporterTgId") or ""),
+                reporter_nick=str(data.get("reporterNick") or "Игрок"),
+            )
+            self.send_json(200, {"ok": True, "report": rep})
             return
 
         if parsed.path == "/api/listings/publish-channel":
