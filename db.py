@@ -1171,12 +1171,14 @@ def reward_referral_if_eligible(referred_tg_id):
         if not row:
             return None
         r = dict(row)
-        reward = int(r.get("reward_rub") or 50)
+        w_ref = get_or_create_wallet(r["referrer_tg_id"])
+        tier = (w_ref.get("vip_tier") or "").lower()
+        tier_rewards = {"vip": 55, "vip_pro": 60, "vip_plus": 100}
+        reward = tier_rewards.get(tier, int(r.get("reward_rub") or 50))
         welcome = 25
-        conn.execute("UPDATE referrals SET rewarded = 1 WHERE referred_tg_id = ?", (refd,))
+        conn.execute("UPDATE referrals SET rewarded = 1, reward_rub = ? WHERE referred_tg_id = ?", (reward, refd))
         conn.commit()
     # Credit both wallets
-    w_ref = get_or_create_wallet(r["referrer_tg_id"])
     w_new = get_or_create_wallet(refd)
     with get_conn() as conn:
         conn.execute(
