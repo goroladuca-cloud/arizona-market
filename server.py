@@ -32,6 +32,7 @@ from channel_news import (
     post_channel_news_now,
     run_scheduler_loop,
 )
+import shield
 
 load_env_file()
 init_db()
@@ -56,23 +57,78 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=DIRECTORY, **kwargs)
 
+    def setup(self):
+        super().setup()
+        try:
+            self.request.settimeout(15)
+        except Exception:
+            pass
+
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         self.send_header("Pragma", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
         super().end_headers()
 
-    def send_json(self, status_code: int, payload: dict):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def send_html(self, status_code: int, html: str):
+        body = html.encode("utf-8")
         self.send_response(status_code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json_body(self):
+    def send_json(self, status_code: int, payload: dict, extra_headers: dict | None = None):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def enforce_shield(self, path: str) -> bool:
+        """Returns True if request is allowed to proceed, False if already blocked/challenged."""
+        if shield.is_exempt_path(path):
+            return True
+
+        ip = shield.get_client_ip(self.headers, self.client_address)
+        ua = self.headers.get("User-Agent", "")
+
+        if shield.check_bad_bot_ua(ua, path):
+            self.send_json(403, {"error": "Доступ заблокирован системой AZ-Shield"})
+            return False
+
+        allowed, retry_after = shield.check_rate_limit(ip, path)
+        if not allowed:
+            self.send_json(
+                429,
+                {"error": "Слишком много запросов. Повторите позже.", "retryAfter": retry_after},
+                extra_headers={"Retry-After": str(retry_after)},
+            )
+            return False
+
+        # Gate HTML entry pages behind human bot-check if cookie is missing/invalid
+        if path in ("/", "/index.html"):
+            cookie_hdr = self.headers.get("Cookie", "")
+            if not shield.verify_shield_cookie(cookie_hdr, ip, ua):
+                ch = shield.create_challenge(ip, ua)
+                self.send_html(200, shield.render_bot_check_html(ch, path))
+                return False
+
+        return True
+
+    def read_json_body(self, max_bytes: int = 65536):
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length <= 0:
             return {}
+        if length > max_bytes:
+            return None
         raw = self.rfile.read(length).decode("utf-8", errors="ignore")
         try:
             return json.loads(raw)
@@ -84,6 +140,13 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
 
         if parsed.path == "/health":
             self.send_json(200, {"status": "ok"})
+            return
+
+        if parsed.path == "/api/shield/stats":
+            self.send_json(200, shield.get_shield_stats())
+            return
+
+        if not self.enforce_shield(parsed.path):
             return
 
         if parsed.path == "/api/cron/channel-post":
@@ -144,6 +207,31 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path == "/api/shield/verify":
+            data = self.read_json_body(max_bytes=8192)
+            if data is None:
+                self.send_json(413, {"error": "Payload too large"})
+                return
+            ip = shield.get_client_ip(self.headers, self.client_address)
+            ua = self.headers.get("User-Agent", "")
+            ok, result = shield.verify_challenge(
+                str(data.get("challengeId") or ""),
+                str(data.get("nonce") or ""),
+                str(data.get("honeypot") or ""),
+                ip,
+                ua,
+            )
+            if not ok:
+                self.send_json(403, {"ok": False, "error": result})
+                return
+            secure_flag = "; Secure" if os.environ.get("RENDER_EXTERNAL_URL") else ""
+            cookie_val = f"{shield.COOKIE_NAME}={result}; Path=/; HttpOnly; SameSite=Lax; Max-Age={shield.COOKIE_TTL_SECONDS}{secure_flag}"
+            self.send_json(200, {"ok": True}, extra_headers={"Set-Cookie": cookie_val})
+            return
+
+        if not self.enforce_shield(parsed.path):
+            return
 
         if parsed.path == "/api/payments/create":
             data = self.read_json_body()
@@ -230,7 +318,10 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/upload":
-            data = self.read_json_body()
+            data = self.read_json_body(max_bytes=9 * 1024 * 1024)
+            if data is None:
+                self.send_json(413, {"error": "Файл слишком большой (макс. 6 МБ)"})
+                return
             data_url = data.get("dataUrl") or ""
             if not data_url.startswith("data:image/"):
                 self.send_json(400, {"error": "Нужен файл изображения (PNG, JPG, WebP)"})
