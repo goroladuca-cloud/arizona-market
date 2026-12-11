@@ -919,10 +919,19 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/seller/deal-complete":
             data = self.read_json_body(max_bytes=4096) or {}
             tg_id = str(data.get("tgId") or "").strip()
-            delta = max(1, min(10, int(data.get("delta") or 1)))
+            base_delta = max(1, min(10, int(data.get("delta") or 1)))
             if not tg_id:
                 self.send_json(400, {"error": "Missing tgId"})
                 return
+            w_d = get_or_create_wallet(tg_id)
+            tier_d = (w_d.get("vip_tier") or "").lower()
+            cur_sp = get_seller_profile(tg_id)
+            if tier_d == "vip_plus":
+                delta = base_delta * 2
+            elif tier_d == "vip_pro" and (int(cur_sp.get("deals_count", 0)) % 2 == 1):
+                delta = base_delta + 1
+            else:
+                delta = base_delta
             sp, just_100 = increment_seller_deals(tg_id, delta=delta)
             elite_msg = ""
             if just_100 or int(sp.get("deals_count", 0)) >= 100:
