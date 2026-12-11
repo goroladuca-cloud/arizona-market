@@ -290,6 +290,26 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS discord_private_voices (
+                user_discord_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS discord_activity (
+                user_discord_id TEXT PRIMARY KEY,
+                username TEXT NOT NULL DEFAULT '',
+                xp INTEGER NOT NULL DEFAULT 0,
+                rank TEXT NOT NULL DEFAULT 'novice',
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
         # Safe migration for existing SQLite DBs missing meta_json
         if not _USE_PG:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(listings)").fetchall()]
@@ -1305,6 +1325,121 @@ def close_support_ticket(channel_id, staff_id, staff_name):
         },
         "promoted_to": promoted,
     }
+
+
+# ==================== TOP SELLERS LEADERBOARD ====================
+
+def get_top_sellers(limit=25):
+    init_db()
+    with get_conn() as conn:
+        users_rows = conn.execute("SELECT * FROM users ORDER BY created_at DESC LIMIT 200").fetchall()
+        sp_rows = conn.execute("SELECT * FROM seller_profiles").fetchall()
+        w_rows = conn.execute("SELECT tg_id, vip_tier FROM wallets").fetchall()
+        l_rows = conn.execute("SELECT seller_tg_id, COUNT(*) AS cnt FROM listings GROUP BY seller_tg_id").fetchall()
+
+    sp_map = {str(r["tg_id"]): dict(r) for r in sp_rows}
+    w_map = {str(r["tg_id"]): (r["vip_tier"] or "") for r in w_rows}
+    l_map = {str(r["seller_tg_id"]): int(r["cnt"]) for r in l_rows}
+
+    leaders = []
+    for u in users_rows:
+        uid = str(u["tg_id"])
+        sp = sp_map.get(uid, {})
+        deals = int(sp.get("deals_count", 0))
+        verified = bool(sp.get("verified"))
+        lots = l_map.get(uid, 0)
+        vip_tier = w_map.get(uid, "")
+        score = deals * 10 + (50 if verified else 0) + lots * 3 + (30 if vip_tier else 0)
+        rating = round(min(5.0, 4.5 + min(0.5, deals * 0.01)), 2) if deals > 0 else 0.0
+        leaders.append({
+            "tg_id": uid,
+            "nick": u["rp_nick"] or u["tg_first_name"] or f"Player_{uid[-4:]}",
+            "tg_username": u["tg_username"] or "",
+            "server_id": u["server_id"] or "07",
+            "deals_count": deals,
+            "verified": verified,
+            "elite": deals >= 100,
+            "vip_tier": vip_tier,
+            "lots_count": lots,
+            "rating": rating,
+            "score": score,
+        })
+
+    leaders.sort(key=lambda x: (x["deals_count"], x["verified"], x["lots_count"], x["score"]), reverse=True)
+    return leaders[: int(limit)]
+
+
+# ==================== DISCORD PRIVATE VOICES & ACTIVITY RANKS ====================
+
+ACTIVITY_THRESHOLDS = [
+    ("magnate", 200, "💎 Магнат Vice City"),
+    ("reseller", 50, "💼 Перекуп"),
+    ("novice", 0, "🌱 Новичок ЦР"),
+]
+
+
+def _calc_activity_rank(xp: int) -> str:
+    for rkey, thresh, _ in ACTIVITY_THRESHOLDS:
+        if xp >= thresh:
+            return rkey
+    return "novice"
+
+
+def set_private_voice(user_discord_id, channel_id):
+    init_db()
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO discord_private_voices (user_discord_id, channel_id, created_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_discord_id) DO UPDATE SET channel_id = excluded.channel_id, created_at = excluded.created_at
+            """,
+            (str(user_discord_id), str(channel_id), now),
+        )
+        conn.commit()
+
+
+def get_private_voice(user_discord_id):
+    init_db()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM discord_private_voices WHERE user_discord_id = ?", (str(user_discord_id),)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_private_voice(user_discord_id):
+    init_db()
+    with get_conn() as conn:
+        conn.execute("DELETE FROM discord_private_voices WHERE user_discord_id = ?", (str(user_discord_id),))
+        conn.commit()
+
+
+def add_discord_activity_xp(user_discord_id, username="", delta=15):
+    init_db()
+    now = int(time.time())
+    uid = str(user_discord_id)
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM discord_activity WHERE user_discord_id = ?", (uid,)).fetchone()
+        if row:
+            old_rank = row["rank"]
+            new_xp = int(row["xp"]) + int(delta)
+            new_rank = _calc_activity_rank(new_xp)
+            conn.execute(
+                "UPDATE discord_activity SET username = ?, xp = ?, rank = ?, updated_at = ? WHERE user_discord_id = ?",
+                (str(username)[:64], new_xp, new_rank, now, uid),
+            )
+        else:
+            old_rank = ""
+            new_xp = int(delta)
+            new_rank = _calc_activity_rank(new_xp)
+            conn.execute(
+                "INSERT INTO discord_activity (user_discord_id, username, xp, rank, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (uid, str(username)[:64], new_xp, new_rank, now),
+            )
+        conn.commit()
+    return {"xp": new_xp, "rank": new_rank, "promoted": new_rank != old_rank}
 
 
 def load_env_file():
