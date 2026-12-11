@@ -508,6 +508,30 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'export-portfolio-csv') {
+    const tier = state.subscription?.tier || '';
+    if (!tier) {
+      showToast('Экспорт портфеля в CSV доступен владельцам VIP / VIP Pro / VIP Plus!');
+      state.view = 'vip';
+      notify();
+      return;
+    }
+    const rows = state.portfolio?.trades || [];
+    if (!rows.length) {
+      showToast('Портфель пуст');
+      return;
+    }
+    const header = 'Предмет;Купил SA$;Продал SA$;Комиссия %;Чистая прибыль SA$\n';
+    const body = rows.map((t) => `"${String(t.item_name).replace(/"/g, '""')}";${t.buy_sa};${t.sell_sa};${t.comm_pct};${t.profit_sa}`).join('\n');
+    const blob = new Blob(['\uFEFF' + header + body], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'arizona_portfolio.csv';
+    a.click();
+    showToast('📥 Портфель выгружен в CSV!', 'success');
+    return;
+  }
+
   if (action === 'delete-portfolio-trade') {
     if (!state.user?.tgId) return;
     fetch('/api/portfolio/delete', {
