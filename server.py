@@ -224,10 +224,7 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/cron/channel-post":
-            qs = urllib.parse.parse_qs(parsed.query)
-            force = (qs.get("force") or ["0"])[0] == "1"
-            ok, msg = post_channel_news_now() if force else maybe_post_scheduled_news()
-            self.send_json(200 if ok else 200, {"ok": ok, "message": msg})
+            self.send_json(200, {"ok": False, "message": "Автопостинг в Telegram-канал отключён"})
             return
 
         if parsed.path == "/api/payments/providers":
@@ -640,8 +637,7 @@ def configure_telegram_bot():
 
 if __name__ == "__main__":
     threading.Thread(target=configure_telegram_bot, daemon=True).start()
-    if os.environ.get("RENDER_EXTERNAL_URL"):
-        threading.Thread(target=run_scheduler_loop, daemon=True).start()
+    # Auto-posting scheduler disabled per user request (manual /postnews & listing share only)
 
     with ReusableHTTPServer((HOST, PORT), ArizonaHandler) as httpd:
         cfg = get_bot_config()
