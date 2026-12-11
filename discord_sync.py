@@ -1215,15 +1215,19 @@ def handle_discord_interaction(payload: dict) -> dict:
                 return _eph("✅ Готово! Вам выдана роль **🌴 Игрок Arizona RP**.")
             return _eph(f"Не удалось выдать роль (код {st}). Обратитесь в поддержку.")
 
-        # 1b) Activity Check-in & Rank Progression (Item 10)
+        # 1b) Activity Check-in & Rank Progression (Item 10 + VIP XP Multiplier)
         if cid == "activity_checkin":
-            res = db.add_discord_activity_xp(user_id, username, delta=15)
+            roles = _get_guild_roles(guild_id)
+            vp_plus_rid = _find_role_by_keyword(roles, "vip plus")
+            vp_pro_rid = _find_role_by_keyword(roles, "vip pro")
+            xp_gain = 30 if (vp_plus_rid and vp_plus_rid in member_roles) else (22 if (vp_pro_rid and vp_pro_rid in member_roles) else 15)
+            bonus_tag = " (💎 VIP Plus ×2)" if xp_gain == 30 else (" (🔥 VIP Pro ×1.5)" if xp_gain == 22 else "")
+            res = db.add_discord_activity_xp(user_id, username, delta=xp_gain)
             rank_labels = {
                 "novice": "🌱 Новичок ЦР",
                 "reseller": "💼 Перекуп",
                 "magnate": "💎 Магнат Vice City",
             }
-            roles = _get_guild_roles(guild_id)
             rank_rids = {
                 "novice": _find_role_by_keyword(roles, "новичок цр"),
                 "reseller": _find_role_by_keyword(roles, "перекуп"),
@@ -1239,7 +1243,7 @@ def handle_discord_interaction(payload: dict) -> dict:
                 f"До **💎 Магнат Vice City**: {200 - res['xp']} XP" if res["rank"] == "reseller" else f"До **💼 Перекуп**: {50 - res['xp']} XP"
             )
             return _eph(
-                f"📈 **Активность засчитана (+15 XP)!**\n"
+                f"📈 **Активность засчитана (+{xp_gain} XP{bonus_tag})!**\n"
                 f"• Всего опыта: **{res['xp']} XP**\n"
                 f"• Текущая роль: **{rank_labels.get(res['rank'], res['rank'])}**\n"
                 f"• {next_hint}"
@@ -1394,19 +1398,22 @@ def handle_discord_interaction(payload: dict) -> dict:
 
             new_cid = str(new_ch["id"])
             db.create_support_ticket(new_cid, user_id, username)
+            vp_plus_rid = _find_role_by_keyword(roles, "vip plus")
+            is_vip_plus = bool(vp_plus_rid and vp_plus_rid in member_roles)
+            t_title = "💎 [VIP PLUS ПРИОРИТЕТ] Тикет поддержки открыт" if is_vip_plus else "🎫 Тикет поддержки открыт"
             _discord_req(
                 "POST",
                 f"/channels/{new_cid}/messages",
                 {
                     "content": f"<@{user_id}>",
                     "embeds": [{
-                        "title": "🎫 Тикет поддержки открыт",
+                        "title": t_title,
                         "description": (
                             f"Здравствуйте, **{username}**!\n"
                             "Подробно опишите ваш вопрос (укажите ник в игре / сервер / скриншот при необходимости).\n\n"
-                            "Сотрудник поддержки скоро ответит."
+                            + ("⚡ Ваш тикет помечен как **приоритетный (VIP Plus)** — поддержка ответит вне очереди!" if is_vip_plus else "Сотрудник поддержки скоро ответит.")
                         ),
-                        "color": 0x3B82F6,
+                        "color": 0xF59E0B if is_vip_plus else 0x3B82F6,
                     }],
                     "components": [{
                         "type": 1,
