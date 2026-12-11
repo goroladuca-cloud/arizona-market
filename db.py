@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import sqlite3
+import threading
 import time
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -59,7 +60,22 @@ def get_storage_backend():
     return "postgresql (supabase)" if _USE_PG else "sqlite"
 
 
+_DB_INIT_LOCK = threading.Lock()
+_DB_INITIALIZED = False
+
+
 def init_db():
+    global _DB_INITIALIZED
+    if _DB_INITIALIZED:
+        return
+    with _DB_INIT_LOCK:
+        if _DB_INITIALIZED:
+            return
+        _init_db_tables()
+        _DB_INITIALIZED = True
+
+
+def _init_db_tables():
     with get_conn() as conn:
         conn.execute(
             """
