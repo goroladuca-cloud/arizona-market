@@ -569,6 +569,7 @@ export function renderAnalyticsView() {
       <button class="profile-tab ${state.analyticsTab === 'trade' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="trade">⚖️ Обмен (Трейд)</button>
       <button class="profile-tab ${state.analyticsTab === 'enchant' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="enchant">⚒️ Заточка</button>
       <button class="profile-tab ${state.analyticsTab === 'pricemap' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="pricemap">🗺️ Карта 33+VC</button>
+      <button class="profile-tab ${state.analyticsTab === 'radar' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="radar">🔥 VIP-Радар сливов</button>
     </div>
 
     ${
@@ -584,7 +585,9 @@ export function renderAnalyticsView() {
                 ? renderEnchantCalc()
                 : state.analyticsTab === 'pricemap'
                   ? renderPriceMapView()
-                  : `
+                  : state.analyticsTab === 'radar'
+                    ? renderVipDealRadar()
+                    : `
     <div class="analytics-grid">
       <div class="panel">
         <div class="panel-header">
@@ -3280,6 +3283,7 @@ function renderProfilePortfolioTab() {
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">📊 История сделок (${trades.length})</div>
+          ${trades.length ? '<button class="btn btn-secondary btn-sm" data-action="export-portfolio-csv">📥 Экспорт CSV (VIP)</button>' : ''}
         </div>
         ${
           trades.length
@@ -3486,5 +3490,78 @@ function renderPriceMapView() {
         )
         .join('')}
     </div>
+  `;
+}
+
+
+// ==================== VIP DEAL RADAR (BELOW MARKET FINDER) ====================
+function renderVipDealRadar() {
+  const tier = state.subscription?.tier || '';
+  const hasAccess = tier === 'vip_pro' || tier === 'vip_plus';
+  const rate = state.vcRate || 105;
+
+  const bargains = state.listings
+    .map((lot) => {
+      const low = (lot.title || '').toLowerCase();
+      const ref = ANALYTICS_ITEMS.find((a) => low.includes(a.name.split(' ')[0].toLowerCase()));
+      if (!ref || !lot.priceSA) return null;
+      const marketSA = ref.avgVC * rate;
+      const diffPct = Math.round(((marketSA - lot.priceSA) / Math.max(1, marketSA)) * 100);
+      if (diffPct < 8) return null;
+      return { lot, ref, marketSA, diffPct, profitSA: marketSA - lot.priceSA };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.diffPct - a.diffPct)
+    .slice(0, 12);
+
+  return `
+    <div class="panel" style="margin-bottom:16px">
+      <div class="panel-header" style="flex-wrap:wrap;gap:10px">
+        <div>
+          <div class="panel-title">🔥 VIP-Радар «Дешевле рынка» (Сливы ЦР / АБ / VC)</div>
+          <div style="font-size:12.5px;color:var(--text-secondary)">Автоматически находит лоты, которые продаются минимум на 8–10% ниже средней цены Vice City</div>
+        </div>
+        <span class="badge ${hasAccess ? 'badge-vip-plus' : 'badge-vip'}">${hasAccess ? '✅ Доступ открыт' : '🔒 Нужен VIP Pro / VIP Plus'}</span>
+      </div>
+    </div>
+
+    ${
+      !hasAccess
+        ? `<div class="panel" style="text-align:center;padding:34px 20px;border:1px solid rgba(242,169,59,0.4)">
+             <div style="font-size:32px;margin-bottom:8px">🔥</div>
+             <h3 style="font-family:var(--font-display);font-size:18px">Найдено выгодных сливов ниже рынка: ${bargains.length || 'сканирование...'}</h3>
+             <p style="font-size:13.5px;color:var(--text-secondary);max-width:480px;margin:8px auto 16px">
+               VIP-Радар показывает точные лоты с потенциальным профитом перепродажи, сервер и прямой контакт продавца.
+               Окупается с первой же сделки на ЦР или Vice City!
+             </p>
+             <button class="btn btn-gold" data-action="nav" data-view="vip">${icon('crown', 15)}<span>Открыть доступ с VIP Pro / VIP Plus</span></button>
+           </div>`
+        : bargains.length
+          ? `<div class="cards-stack">
+              ${bargains
+                .map((b) => {
+                  const srv = getServerById(b.lot.serverId);
+                  return `
+                    <div class="panel" style="padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;cursor:pointer" data-action="open-listing" data-id="${b.lot.id}">
+                      <div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                          <strong>${escapeHtml(b.lot.title)}</strong>
+                          <span class="delta-pill delta-good">-${b.diffPct}% от рынка</span>
+                        </div>
+                        <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px">
+                          ${escapeHtml(srv.name)} · Цена: <strong style="color:var(--accent-gold)">${formatCompactNumber(b.lot.priceSA)} SA$</strong>
+                          · Рынок: ${formatCompactNumber(b.marketSA)} SA$ · Потенциал: <strong style="color:var(--accent-emerald)">+${formatCompactNumber(b.profitSA)} SA$</strong>
+                        </div>
+                      </div>
+                      <button class="btn btn-primary btn-sm">Открыть лот →</button>
+                    </div>`;
+                })
+                .join('')}
+            </div>`
+          : `<div class="empty-state">
+               <h3>Пока нет лотов ниже рынка на 8%+</h3>
+               <p>Как только кто-то выставит товар ниже средней цены Vice City — он мгновенно появится здесь!</p>
+             </div>`
+    }
   `;
 }
