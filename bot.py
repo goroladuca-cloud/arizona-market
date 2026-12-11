@@ -33,6 +33,7 @@ from db import (
     list_db_listings,
     list_price_alerts,
     list_user_db_listings,
+    list_user_offers,
     list_user_payments,
     load_env_file,
     mark_payment_cancelled,
@@ -46,6 +47,7 @@ from db import (
     upsert_user,
 )
 from discord_sync import (
+    announce_x4_to_discord,
     grant_elite_seller_role,
     grant_verified_seller_role,
     publish_listing_to_discord,
@@ -224,6 +226,10 @@ def main_menu_keyboard():
             [
                 {"text": "🛡️ Верификация ✅", "callback_data": "menu:verify"},
                 {"text": "🎁 Рефералы (+50₽)", "callback_data": "menu:ref"},
+            ],
+            [
+                {"text": "💰 Подбор под бюджет", "callback_data": "menu:budget"},
+                {"text": "📈 Моя сводка", "callback_data": "menu:digest"},
             ],
             [
                 {"text": "📦 Мои лоты", "callback_data": "menu:my"},
@@ -841,6 +847,73 @@ def handle_message(bot: TelegramBot, msg: dict):
         )
         return
 
+    # /budget <amount> [server_id] — Item 6
+    if text.startswith("/budget"):
+        parts = text.split()
+        if len(parts) < 2:
+            bot.send_message(
+                chat_id,
+                "💰 <b>Подбор лотов под ваш бюджет</b>\n\n"
+                "Отправьте сумму (и при желании номер сервера), например:\n"
+                "<code>/budget 500кк</code>\n"
+                "<code>/budget 15кк vc</code>\n"
+                "<code>/budget 1.2ккк 07</code>",
+            )
+            return
+        raw_amt = parts[1]
+        is_vc = any(p.lower() in ("vc", "вс", "vc$") for p in parts[1:]) or "vc" in raw_amt.lower()
+        amt = parse_short_amount(raw_amt)
+        if not amt or amt <= 0:
+            bot.send_message(chat_id, "Не понял бюджет. Пример: <code>/budget 500кк</code> или <code>/budget 10кк vc</code>")
+            return
+        budget_sa = amt * DEFAULT_VC_RATE if is_vc else amt
+        srv_filter = None
+        for p in parts[2:]:
+            pl = p.lower()
+            if pl in SERVERS_MAP or (pl.isdigit() and pl.zfill(2) in SERVERS_MAP):
+                srv_filter = pl.zfill(2) if pl.isdigit() else pl
+        lots = list_db_listings(limit=80)
+        matched = [
+            l for l in lots
+            if int(l.get("price_sa") or 0) > 0
+            and int(l.get("price_sa") or 0) <= budget_sa
+            and (not srv_filter or str(l.get("server_id")) == srv_filter)
+        ]
+        matched.sort(key=lambda x: int(x.get("price_sa") or 0), reverse=True)
+        lines = []
+        for l in matched[:5]:
+            s_name = SERVERS_MAP.get(str(l.get("server_id")), str(l.get("server_id")))
+            lines.append(f"• <b>{l['title']}</b> — <b>{fmt_compact(l['price_sa'])} SA$</b> ({s_name})\n  Продавец: {l['seller_nick']} {l.get('seller_tg', '')}")
+        if not lines:
+            # Suggest best items from Vice City price index fitting the budget
+            budget_vc = round(budget_sa / DEFAULT_VC_RATE)
+            vc_hits = [p for p in PRICES_DB if p[1] <= budget_vc]
+            vc_hits.sort(key=lambda x: x[1], reverse=True)
+            for name, vc, rng in vc_hits[:5]:
+                lines.append(f"• <b>{name}</b> — ~<b>{fmt_compact(vc)} VC$</b> (~{fmt_compact(vc * DEFAULT_VC_RATE)} SA$)")
+            header = f"💰 <b>Лучшие ориентиры рынка под бюджет {fmt_compact(budget_sa)} SA$</b>\n(активных лотов ниже суммы пока нет):"
+        else:
+            header = f"💰 <b>Топ-5 лотов в рамках бюджета {fmt_compact(budget_sa)} SA$:</b>"
+        bot.send_message(
+            chat_id,
+            f"{header}\n\n<blockquote>" + ("\n".join(lines) if lines else "Повысьте бюджет — минимальные цены начинаются от ~50кк SA$.") + f"</blockquote>\n\n🌐 Все лоты: {SITE_URL}",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    # /digest — Personal Seller Daily Summary in DM only (Item 7)
+    if text.startswith("/digest"):
+        _send_seller_digest(bot, chat_id, tg_id, user)
+        return
+
+    # /x4alert [text] — Admin announcement to Discord #🔔-акции-и-x4 (Item 11)
+    if text.startswith("/x4alert"):
+        parts = text.split(maxsplit=1)
+        custom_msg = parts[1].strip() if len(parts) > 1 else ""
+        ok, msg_res = announce_x4_to_discord(message=custom_msg)
+        bot.send_message(chat_id, f"{'✅' if ok else '❌'} {msg_res}")
+        return
+
     # /setserver
     if text.startswith("/setserver"):
         parts = text.split(maxsplit=1)
@@ -948,6 +1021,98 @@ def handle_message(bot: TelegramBot, msg: dict):
         chat_id,
         "Отправьте код входа с сайта (например: <code>ARZ-123456</code>) или используйте /profile.",
     )
+
+
+def _send_seller_digest(bot: TelegramBot, chat_id: int, tg_id: int, user):
+    lots = list_user_db_listings(tg_id)
+    offers = list_user_offers(tg_id)
+    pending_in = [o for o in offers.get("incoming", []) if o.get("status") == "pending"]
+    sp = get_seller_profile(tg_id)
+    ref = get_referral_stats(tg_id)
+    w = get_or_create_wallet(tg_id)
+    deals = int(sp.get("deals_count", 0))
+    nick = user["rp_nick"] if user else f"ID {tg_id}"
+    bot.send_message(
+        chat_id,
+        f"📈 <b>Личная сводка продавца · {nick}</b>\n\n"
+        f"<blockquote>"
+        f"📦 Активных лотов: <b>{len(lots)}</b>\n"
+        f"🤝 Ожидают ответа по торгу: <b>{len(pending_in)}</b>\n"
+        f"🛡️ Верификация: <b>{'✅ Проверенный' if sp.get('verified') else 'Не пройдена (/verify)'}</b>\n"
+        f"🏆 Выполнено сделок: <b>{deals} / 100</b> {'(Секретный канал открыт!)' if deals >= 100 else f'(осталось {100 - deals})'}\n"
+        f"🎁 Приглашено друзей: <b>{ref['invited']}</b> (+{ref['earned_rub']} ₽)\n"
+        f"💳 AM-Баланс: <b>{w.get('balance_rub', 0)} ₽</b>"
+        f"</blockquote>\n\n"
+        f"🔗 Ваша лавка: {SITE_URL}/?shop={urllib.parse.quote(nick)}",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+def handle_inline_query(bot: TelegramBot, iq: dict):
+    """Telegram Inline Mode: @arizona_market_auth_bot <query> in ANY chat (Item 5)."""
+    iq_id = iq.get("id")
+    if not iq_id:
+        return
+    q = (iq.get("query") or "").strip().lower()
+    results = []
+
+    # 1) Active listings from DB
+    lots = list_db_listings(limit=40)
+    for l in lots:
+        title = str(l.get("title") or "")
+        if q and q not in title.lower():
+            continue
+        srv_name = SERVERS_MAP.get(str(l.get("server_id")), str(l.get("server_id")))
+        price_str = f"{fmt_compact(l['price_sa'])} SA$"
+        shop_url = f"{SITE_URL}/?shop={urllib.parse.quote(str(l.get('seller_nick') or ''))}"
+        results.append({
+            "type": "article",
+            "id": f"lot_{l['id']}"[:60],
+            "title": f"📦 {title[:60]}",
+            "description": f"{price_str} · {srv_name} · {l.get('seller_nick', '')}",
+            "input_message_content": {
+                "message_text": (
+                    f"📦 <b>{title}</b>\n"
+                    f"💰 Цена: <b>{price_str}</b>\n"
+                    f"🌴 Сервер: <b>{srv_name}</b>\n"
+                    f"👤 Продавец: <b>{l.get('seller_nick', '')}</b> ({l.get('seller_tg', '')})\n\n"
+                    f"🌐 Arizona RP Market: {shop_url}"
+                ),
+                "parse_mode": "HTML",
+            },
+        })
+        if len(results) >= 6:
+            break
+
+    # 2) Market Price Index (Vice City / SA$)
+    for idx, (name, vc, rng) in enumerate(PRICES_DB):
+        if q and q not in name.lower():
+            continue
+        sa_est = vc * DEFAULT_VC_RATE
+        results.append({
+            "type": "article",
+            "id": f"prc_{idx}",
+            "title": f"📊 {name} — {fmt_compact(vc)} VC$",
+            "description": f"~{fmt_compact(sa_est)} SA$ · Коридор: {rng}",
+            "input_message_content": {
+                "message_text": (
+                    f"📊 <b>Рыночная цена Arizona RP</b>\n\n"
+                    f"🏷️ Предмет: <b>{name}</b>\n"
+                    f"💵 Средняя Vice City: <b>{fmt_compact(vc)} VC$</b> (~{fmt_compact(sa_est)} SA$)\n"
+                    f"📈 Коридор: {rng}\n\n"
+                    f"🌐 Актуальный рынок: {SITE_URL}"
+                ),
+                "parse_mode": "HTML",
+            },
+        })
+        if len(results) >= 12:
+            break
+
+    bot.call("answerInlineQuery", {
+        "inline_query_id": iq_id,
+        "results": results[:12],
+        "cache_time": 15,
+    })
 
 
 def _finalize_bot_listing(bot: TelegramBot, chat_id: int, tg_id: int, user, first_name: str, username: str, flow: dict, image_url: str = ""):
@@ -1273,6 +1438,21 @@ def handle_callback(bot: TelegramBot, cb: dict):
             )
         return
 
+    if data == "menu:budget":
+        bot.answer_callback(cb_id)
+        bot.send_message(
+            chat_id,
+            "💰 <b>Подбор лотов под бюджет</b>\n\n"
+            "Напишите команду с суммой, например:\n"
+            "<code>/budget 500кк</code> или <code>/budget 15кк vc</code>",
+        )
+        return
+
+    if data == "menu:digest":
+        bot.answer_callback(cb_id)
+        _send_seller_digest(bot, chat_id, tg_id, get_user_by_tg_id(tg_id))
+        return
+
     if data == "menu:ref":
         bot.answer_callback(cb_id)
         stats = get_referral_stats(tg_id)
@@ -1407,6 +1587,8 @@ def main():
             try:
                 if "message" in upd:
                     handle_message(bot, upd["message"])
+                elif "inline_query" in upd:
+                    handle_inline_query(bot, upd["inline_query"])
                 elif "callback_query" in upd:
                     handle_callback(bot, upd["callback_query"])
             except Exception as exc:
