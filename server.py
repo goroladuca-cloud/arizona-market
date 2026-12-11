@@ -964,21 +964,25 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json(503, {"error": "Bot not configured"})
                 return
             upd = self.read_json_body()
-            if upd:
-                import bot as tg_bot
-                client = tg_bot.TelegramBot(token)
-                try:
-                    if "pre_checkout_query" in upd:
-                        tg_bot.handle_pre_checkout(client, upd["pre_checkout_query"])
-                    elif "inline_query" in upd:
-                        tg_bot.handle_inline_query(client, upd["inline_query"])
-                    elif "message" in upd:
-                        tg_bot.handle_message(client, upd["message"])
-                    elif "callback_query" in upd:
-                        tg_bot.handle_callback(client, upd["callback_query"])
-                except Exception as exc:
-                    print(f"[Webhook handler error] {exc}")
+            # Acknowledge Telegram immediately (<5ms) and process update asynchronously
             self.send_json(200, {"ok": True})
+            if upd:
+                def _process_tg_update(u, tok):
+                    import bot as tg_bot
+                    client = tg_bot.TelegramBot(tok)
+                    try:
+                        if "pre_checkout_query" in u:
+                            tg_bot.handle_pre_checkout(client, u["pre_checkout_query"])
+                        elif "inline_query" in u:
+                            tg_bot.handle_inline_query(client, u["inline_query"])
+                        elif "message" in u:
+                            tg_bot.handle_message(client, u["message"])
+                        elif "callback_query" in u:
+                            tg_bot.handle_callback(client, u["callback_query"])
+                    except Exception as exc:
+                        print(f"[Webhook handler error] {exc}")
+
+                threading.Thread(target=_process_tg_update, args=(upd, token), daemon=True).start()
             return
 
         if parsed.path == "/api/upload":
