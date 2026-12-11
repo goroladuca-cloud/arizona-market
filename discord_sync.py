@@ -1308,6 +1308,68 @@ def _eph(text: str) -> dict:
 
 
 def handle_discord_interaction(payload: dict) -> dict:
+    """
+    Instant-ACK Discord Interaction router:
+    - PING (type 1) -> instant {"type": 1}
+    - Modal open (antiscam_check_btn) -> instant Type 9 modal (<1ms)
+    - ALL other buttons, select menus & modal submits -> instant Type 5 Deferred ACK (<5ms)
+      + async background worker sending final answer via PATCH /webhooks/{app_id}/{token}/messages/@original
+      (eliminates Discord's 3-second timeout on Supabase / REST API calls permanently!)
+    """
+    itype = payload.get("type")
+    if itype == 1:
+        return {"type": 1}
+
+    data = payload.get("data") or {}
+    cid = str(data.get("custom_id") or "")
+
+    # Opening a modal MUST be synchronous (Type 9, zero network calls -> <1ms)
+    if itype == 3 and cid == "antiscam_check_btn":
+        return {
+            "type": 9,
+            "data": {
+                "custom_id": "antiscam_check_modal",
+                "title": "🔍 Проверка репутации игрока",
+                "components": [{
+                    "type": 1,
+                    "components": [{
+                        "type": 4,
+                        "custom_id": "target_query",
+                        "label": "RP-ник или @Telegram игрока",
+                        "style": 1,
+                        "min_length": 2,
+                        "max_length": 48,
+                        "placeholder": "Например: Connor_Vercetti или @Porter_88",
+                        "required": True,
+                    }],
+                }],
+            },
+        }
+
+    app_id = str(payload.get("application_id") or "")
+    inter_token = str(payload.get("token") or "")
+    is_public = (itype == 3) and (cid in ("ticket_claim", "ticket_close") or cid.startswith("gw_finish:"))
+
+    if app_id and inter_token:
+        def _async_followup():
+            try:
+                res = _process_discord_interaction_sync(payload)
+                content = ((res or {}).get("data") or {}).get("content") or "✅ Готово!"
+            except Exception as exc:
+                content = f"⚠️ Произошла ошибка при обработке: `{str(exc)[:180]}`"
+            _discord_req(
+                "PATCH",
+                f"/webhooks/{app_id}/{inter_token}/messages/@original",
+                {"content": content},
+            )
+
+        threading.Thread(target=_async_followup, daemon=True).start()
+        return {"type": 5} if is_public else {"type": 5, "data": {"flags": 64}}
+
+    return _process_discord_interaction_sync(payload)
+
+
+def _process_discord_interaction_sync(payload: dict) -> dict:
     itype = payload.get("type")
     # 1 = PING
     if itype == 1:
