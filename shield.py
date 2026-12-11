@@ -50,6 +50,8 @@ BAD_UA_SIGNATURES = (
 EXEMPT_PREFIXES = (
     "/health",
     "/assets/",
+    "/manifest.json",
+    "/sw.js",
     "/api/tg-webhook",
     "/api/payments/webhook/",
     "/api/cron/",
