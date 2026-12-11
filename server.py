@@ -26,6 +26,7 @@ from db import (
     get_payment_by_external,
     get_shop_data,
     get_storage_backend,
+    get_user_discord,
     init_db,
     list_auctions,
     list_db_listings,
@@ -35,8 +36,10 @@ from db import (
     load_env_file,
     mark_payment_paid,
     place_auction_bid,
+    set_user_discord,
     upsert_user,
 )
+from discord_sync import get_discord_config, sync_user_vip_role
 from payments import (
     get_payment_providers_config,
     start_payment,
@@ -466,6 +469,34 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                 reporter_nick=str(data.get("reporterNick") or "Игрок"),
             )
             self.send_json(200, {"ok": True, "report": rep})
+            return
+
+        if parsed.path == "/api/discord/link":
+            data = self.read_json_body(max_bytes=4096) or {}
+            tg_id = str(data.get("tgId") or "").strip()
+            handle = str(data.get("discordHandle") or "").strip()
+            if not tg_id:
+                self.send_json(401, {"error": "Войдите в аккаунт"})
+                return
+            set_user_discord(tg_id, handle)
+            wallet = get_or_create_wallet(tg_id)
+            tier = wallet.get("vip_tier") or str(data.get("vipTier") or "")
+            synced, sync_msg = (False, "Discord сохранён")
+            if handle and tier in ("vip", "vip_pro", "vip_plus"):
+                synced, sync_msg = sync_user_vip_role(handle, tier)
+            self.send_json(200, {"ok": True, "synced": synced, "message": sync_msg, "discord": get_discord_config()})
+            return
+
+        if parsed.path == "/api/discord/sync-vip":
+            data = self.read_json_body(max_bytes=4096) or {}
+            tg_id = str(data.get("tgId") or "").strip()
+            handle = str(data.get("discordHandle") or "").strip() or (get_user_discord(tg_id) if tg_id else "")
+            wallet = get_or_create_wallet(tg_id) if tg_id else {}
+            tier = wallet.get("vip_tier") or str(data.get("vipTier") or "")
+            if tg_id and handle:
+                set_user_discord(tg_id, handle)
+            ok, msg = sync_user_vip_role(handle, tier)
+            self.send_json(200 if ok else 400, {"ok": ok, "message": msg})
             return
 
         if parsed.path == "/api/listings/publish-channel":
