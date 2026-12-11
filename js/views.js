@@ -146,6 +146,10 @@ export function renderTopbar() {
           <span class="nav-label">Серверы</span>
           ${state.serversMonitor.x4Payday ? '<span class="nav-badge" style="background:var(--accent-gold);color:#000">X4</span>' : ''}
         </button>
+        <button class="nav-icon-btn ${state.view === 'leaders' ? 'active' : ''}" data-action="nav" data-view="leaders" title="Таблица лидеров и топ-продавцы Arizona RP Market">
+          ${icon('star', 16)}
+          <span class="nav-label">Топ</span>
+        </button>
         <button class="nav-icon-btn ${state.view === 'searches' ? 'active' : ''}" data-action="nav" data-view="searches" title="Снайпер ЦР/АБ и сохранённые поиски">
           ${icon('bell', 16)}
           ${searchCount + state.sniperAlerts.length > 0 ? `<span class="nav-badge">${searchCount + state.sniperAlerts.length}</span>` : ''}
@@ -562,6 +566,7 @@ export function renderAnalyticsView() {
       <button class="profile-tab ${state.analyticsTab === 'set90' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="set90">Конструктор сета -90</button>
       <button class="profile-tab ${state.analyticsTab === 'vc_arb' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="vc_arb">Перенос через VC</button>
       <button class="profile-tab ${state.analyticsTab === 'economy' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="economy">Майнинг / Депозит / AZ</button>
+      <button class="profile-tab ${state.analyticsTab === 'trade' ? 'active' : ''}" data-action="set-analytics-tab" data-tab="trade">⚖️ Обмен (Трейд)</button>
     </div>
 
     ${
@@ -571,7 +576,9 @@ export function renderAnalyticsView() {
           ? renderVcArbitrageCalc()
           : state.analyticsTab === 'economy'
             ? renderEconomyCalc()
-            : `
+            : state.analyticsTab === 'trade'
+              ? renderTradeCalc()
+              : `
     <div class="analytics-grid">
       <div class="panel">
         <div class="panel-header">
@@ -1777,6 +1784,7 @@ export function renderListingModal(listingId) {
           </div>
         </div>
       </div>
+      ${renderSimilarLotsBlock(item)}
     </div>
   `;
 }
@@ -1935,6 +1943,7 @@ export function renderPostModal(defaultDealType = 'sell') {
         <div class="filter-group">
           <label class="filter-label">${isBuy ? 'Что хотите купить? *' : 'Заголовок лота *'}</label>
           <input type="text" id="post-title" class="field-input" placeholder="${isBuy ? 'Куплю Маг шар #3 +16 дефф или Brabus 700 TT2' : 'Магический шар #1 (+16 Дефф) или Brabus 700 TT2'}" required />
+          <div id="post-smart-hints" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div>
         </div>
 
         <div class="form-grid-2">
@@ -1967,6 +1976,7 @@ export function renderPostModal(defaultDealType = 'sell') {
                 <option value="VC$">VC$</option>
               </select>
             </div>
+            <div id="post-price-verdict" style="margin-top:6px;font-size:12px"></div>
           </div>
         </div>
 
@@ -2986,5 +2996,210 @@ export function renderMonitoringView() {
         })
         .join('')}
     </div>
+  `;
+}
+
+
+// ==================== SIMILAR LOTS ON OTHER SERVERS / VC (ITEM 4) ====================
+function renderSimilarLotsBlock(item) {
+  const words = (item.title || '')
+    .toLowerCase()
+    .split(/[^a-zа-яё0-9]+/i)
+    .filter((w) => w.length >= 3);
+  const similar = state.listings
+    .filter((l) => l.id !== item.id)
+    .map((l) => {
+      const low = (l.title || '').toLowerCase();
+      let score = l.category === item.category ? 2 : 0;
+      for (const w of words) {
+        if (low.includes(w)) score += 3;
+      }
+      if (l.serverId !== item.serverId || l.serverId === 'vc') score += 1;
+      return { lot: l, score };
+    })
+    .filter((x) => x.score >= 2)
+    .sort((a, b) => b.score - a.score || a.lot.priceSA - b.lot.priceSA)
+    .slice(0, 4)
+    .map((x) => x.lot);
+
+  if (!similar.length) return '';
+
+  return `
+    <div style="margin-top:18px;border-top:1px solid var(--border-subtle);padding-top:14px">
+      <div style="font-size:13px;font-weight:700;margin-bottom:10px">🔍 Похожие лоты на других серверах и Vice City</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px">
+        ${similar
+          .map((s) => {
+            const srv = getServerById(s.serverId);
+            const cheaper = s.priceSA < item.priceSA;
+            return `
+              <div class="panel" style="padding:10px 12px;cursor:pointer" data-action="open-listing" data-id="${s.id}">
+                <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(s.title)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:6px">
+                  <strong class="tabular" style="font-size:13px;color:var(--accent-gold)">${formatPrice(s.priceSA)}</strong>
+                  ${cheaper ? '<span class="delta-pill delta-good" style="font-size:10px;padding:1px 6px">Дешевле</span>' : ''}
+                </div>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:3px">${escapeHtml(srv.short)}</div>
+              </div>`;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
+// ==================== TRADE EXCHANGE CALCULATOR (ITEM 1) ====================
+function renderTradeCalc() {
+  const tc = state.tradeCalc || { give: [], take: [], giveCashSA: 0, takeCashSA: 0 };
+  const rate = state.vcRate || 105;
+  const itemById = (id) => ANALYTICS_ITEMS.find((i) => i.id === id);
+
+  const giveItems = (tc.give || []).map(itemById).filter(Boolean);
+  const takeItems = (tc.take || []).map(itemById).filter(Boolean);
+
+  const giveItemsSA = giveItems.reduce((s, i) => s + i.avgVC * rate, 0);
+  const takeItemsSA = takeItems.reduce((s, i) => s + i.avgVC * rate, 0);
+  const totalGiveSA = giveItemsSA + Number(tc.giveCashSA || 0);
+  const totalTakeSA = takeItemsSA + Number(tc.takeCashSA || 0);
+  const diffSA = totalTakeSA - totalGiveSA;
+  const diffVC = Math.round(diffSA / Math.max(1, rate));
+
+  const opts = ANALYTICS_ITEMS.map(
+    (i) => `<option value="${i.id}">${escapeHtml(i.name)} (~${formatCompactNumber(i.avgVC)} VC$)</option>`
+  ).join('');
+
+  const verdict =
+    Math.abs(diffSA) <= 15_000_000
+      ? { label: '✅ Честный равный обмен', tone: 'delta-good', sub: 'Разница в пределах погрешности рынка.' }
+      : diffSA > 0
+        ? { label: `🟢 Вы в плюсе на +${formatCompactNumber(diffSA)} SA$`, tone: 'delta-good', sub: `Выгодная сделка (+${formatCompactNumber(diffVC)} VC$)` }
+        : { label: `🔴 Вы в минусе на ${formatCompactNumber(diffSA)} SA$`, tone: 'delta-high', sub: `Попросите доплату минимум ${formatCompactNumber(Math.abs(diffSA))} SA$` };
+
+  return `
+    <div class="analytics-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">📤 Вы отдаёте</div>
+          <strong class="tabular" style="color:var(--accent-crimson)">${formatCompactNumber(totalGiveSA)} SA$</strong>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:10px">
+          <select id="trade-add-give-sel" class="field-select" style="flex:1">${opts}</select>
+          <button class="btn btn-secondary btn-sm" data-action="trade-add-item" data-side="give">+ Добавить</button>
+        </div>
+        <div class="cards-stack" style="margin-bottom:12px">
+          ${
+            giveItems.length
+              ? giveItems
+                  .map(
+                    (it, idx) => `
+                  <div class="tx-row">
+                    <span><strong>${escapeHtml(it.name)}</strong> <span style="font-size:12px;color:var(--text-muted)">(${formatCompactNumber(it.avgVC * rate)} SA$)</span></span>
+                    <button class="btn btn-ghost btn-sm" data-action="trade-remove-item" data-side="give" data-idx="${idx}">✕</button>
+                  </div>`
+                  )
+                  .join('')
+              : '<div style="font-size:12.5px;color:var(--text-muted)">Предметы не выбраны</div>'
+          }
+        </div>
+        <div class="filter-group">
+          <label class="filter-label">Ваша доплата деньгами (SA$)</label>
+          <input type="number" id="trade-give-cash" class="field-input tabular" value="${tc.giveCashSA || 0}" step="10000000" min="0" />
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">📥 Вы получаете</div>
+          <strong class="tabular" style="color:var(--accent-emerald)">${formatCompactNumber(totalTakeSA)} SA$</strong>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:10px">
+          <select id="trade-add-take-sel" class="field-select" style="flex:1">${opts}</select>
+          <button class="btn btn-secondary btn-sm" data-action="trade-add-item" data-side="take">+ Добавить</button>
+        </div>
+        <div class="cards-stack" style="margin-bottom:12px">
+          ${
+            takeItems.length
+              ? takeItems
+                  .map(
+                    (it, idx) => `
+                  <div class="tx-row">
+                    <span><strong>${escapeHtml(it.name)}</strong> <span style="font-size:12px;color:var(--text-muted)">(${formatCompactNumber(it.avgVC * rate)} SA$)</span></span>
+                    <button class="btn btn-ghost btn-sm" data-action="trade-remove-item" data-side="take" data-idx="${idx}">✕</button>
+                  </div>`
+                  )
+                  .join('')
+              : '<div style="font-size:12.5px;color:var(--text-muted)">Предметы не выбраны</div>'
+          }
+        </div>
+        <div class="filter-group">
+          <label class="filter-label">Доплата вам деньгами (SA$)</label>
+          <input type="number" id="trade-take-cash" class="field-input tabular" value="${tc.takeCashSA || 0}" step="10000000" min="0" />
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">⚖️ Вердикт трейд-калькулятора</div>
+          <div style="font-size:12.5px;color:var(--text-secondary)">${verdict.sub}</div>
+        </div>
+        <span class="delta-pill ${verdict.tone}">${verdict.label}</span>
+      </div>
+    </div>
+  `;
+}
+
+// ==================== TOP SELLERS LEADERBOARD VIEW (ITEM 2) ====================
+export function renderLeadersView() {
+  const list = state.leaders || [];
+  return `
+    <section class="page-head">
+      <div>
+        <h1 class="page-title">🏆 Таблица лидеров — Топ продавцы</h1>
+        <p class="page-sub">Лучшие игроки Arizona RP Market по выполненным сделкам, рейтингу и статусу. При 100+ сделках открывается закрытый клуб в Discord.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-secondary" data-action="refresh-leaders">🔄 Обновить</button>
+        <button class="btn btn-secondary" data-action="nav" data-view="catalog">В каталог</button>
+      </div>
+    </section>
+
+    ${
+      list.length
+        ? `<div class="cards-stack">
+            ${list
+              .map((u, idx) => {
+                const srv = getServerById(u.server_id);
+                const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+                return `
+                  <div class="panel" style="padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                    <div style="display:flex;align-items:center;gap:12px">
+                      <div style="font-size:18px;font-weight:800;width:36px;text-align:center">${medal}</div>
+                      <div>
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                          <strong style="font-size:15px">${escapeHtml(u.nick)}</strong>
+                          ${u.verified ? '<span class="delta-pill delta-good" style="font-size:11px;padding:2px 7px">✅ Проверенный</span>' : ''}
+                          ${u.elite ? '<span class="badge badge-vip-plus" style="font-size:11px">🏆 100+ сделок</span>' : ''}
+                          ${u.vip_tier ? `<span class="badge badge-vip" style="font-size:11px">${getTierBadgeLabel(u.vip_tier)}</span>` : ''}
+                        </div>
+                        <div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px">
+                          ${escapeHtml(srv.name)} · Сделок: <strong>${u.deals_count}</strong> · Активных лотов: <strong>${u.lots_count}</strong> · ★ ${u.rating || '0.0'}
+                        </div>
+                      </div>
+                    </div>
+                    <div style="display:flex;gap:8px">
+                      <button class="btn btn-secondary btn-sm" data-action="open-shop" data-nick="${escapeHtml(u.nick)}">🏪 Лавка</button>
+                    </div>
+                  </div>`;
+              })
+              .join('')}
+          </div>`
+        : `<div class="empty-state">
+             <h3>Лидерборд формируется</h3>
+             <p>Войдите через Telegram, выставляйте лоты и закрывайте сделки, чтобы попасть в Топ-25 продавцов Arizona RP Market!</p>
+             <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Подать объявление</span></button>
+           </div>`
+    }
   `;
 }
