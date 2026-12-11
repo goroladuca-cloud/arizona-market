@@ -345,3 +345,108 @@ export const AUTO_SEND_CHANNELS = [
   { id: 'vr_macro', name: 'Шаблон для игрового /vr чата', desc: 'Готовая строка с ценой для биндера' },
 ];
 
+// Smart Category Filter Chips (#5)
+export const SMART_CATEGORY_CHIPS = {
+  accessories: ['+12', '+15', '+16', 'Нашивка', 'Сет -90', 'Шар', 'Кирка'],
+  vehicles: ['ТТ2', 'ФТ+', 'Ковш', 'Лимитка', 'Сертификат', 'Brabus'],
+  houses: ['Майнинг', 'x2 PayDay', 'Гараж x5', 'Подвал', 'VineWood'],
+  businesses: ['ЦР', 'АЗС', '24/7', 'Ломбард', 'Автозаказ'],
+  skins: ['Бег CJ', '+12', 'Нашивка', 'Хикка'],
+  guards: ['+25% ЗП', 'Дальнобой', 'Крафт', 'Шахта'],
+  resources: ['Видеокарта', 'ADD VIP', 'Ларец', 'Опт'],
+  services: ['Сет -90', 'Шахта', 'Фура', 'Самолет'],
+};
+
+// Set -90 Builder Data (#1)
+export const SET90_SLOTS = [
+  {
+    slot: 'head',
+    label: '1. Голова',
+    items: [
+      { id: 'none', name: 'Не выбрано', priceVC: 0, def: 0, dmg: 0, crit: 0, stun: 0 },
+      { id: 'nimb', name: 'Нимб ангела', priceVC: 4500000, def: 12, dmg: 4, crit: 6, stun: 0 },
+      { id: 'crown_alt', name: 'Маркер BAD / Шляпа', priceVC: 6800000, def: 14, dmg: 6, crit: 8, stun: 2 },
+      { id: 'frieren_hat', name: 'Аксессуар Голова (Топ)', priceVC: 11500000, def: 16, dmg: 8, crit: 10, stun: 4 },
+    ],
+  },
+  {
+    slot: 'face',
+    label: '2. Лицо',
+    items: [
+      { id: 'none', name: 'Не выбрано', priceVC: 0, def: 0, dmg: 0, crit: 0, stun: 0 },
+      { id: 'netrunner', name: 'Очки Нетраннера', priceVC: 9200000, def: 14, dmg: 6, crit: 12, stun: 3 },
+      { id: 'mask_demon', name: 'Маска Невидимка', priceVC: 6400000, def: 12, dmg: 5, crit: 8, stun: 2 },
+    ],
+  },
+  {
+    slot: 'hand',
+    label: '3. Рука',
+    items: [
+      { id: 'none', name: 'Не выбрано', priceVC: 0, def: 0, dmg: 0, crit: 0, stun: 0 },
+      { id: 'gauntlet', name: 'Рука Бесконечности', priceVC: 11000000, def: 14, dmg: 10, crit: 10, stun: 3 },
+      { id: 'watch_top', name: 'Прототип / Часы', priceVC: 8500000, def: 12, dmg: 8, crit: 8, stun: 2 },
+    ],
+  },
+  {
+    slot: 'chest',
+    label: '4. Грудь',
+    items: [
+      { id: 'none', name: 'Не выбрано', priceVC: 0, def: 0, dmg: 0, crit: 0, stun: 0 },
+      { id: 'chain_mah', name: 'Цепь Махинатора', priceVC: 9800000, def: 14, dmg: 8, crit: 12, stun: 2 },
+      { id: 'heart_chest', name: 'Сердце на грудь', priceVC: 3200000, def: 10, dmg: 4, crit: 6, stun: 0 },
+    ],
+  },
+  {
+    slot: 'shoulder',
+    label: '5. Плечо',
+    items: [
+      { id: 'none', name: 'Не выбрано', priceVC: 0, def: 0, dmg: 0, crit: 0, stun: 0 },
+      { id: 'mag_shar', name: 'Магический шар #1–#7', priceVC: 13500000, def: 16, dmg: 6, crit: 10, stun: 2 },
+      { id: 'energo_shar', name: 'Энергетический шар', priceVC: 28500000, def: 18, dmg: 10, crit: 14, stun: 4 },
+    ],
+  },
+  {
+    slot: 'back',
+    label: '6. Спина',
+    items: [
+      { id: 'none', name: 'Не выбрано', priceVC: 0, def: 0, dmg: 0, crit: 0, stun: 0 },
+      { id: 'rus_axe', name: 'Русский боевой топор', priceVC: 10800000, def: 16, dmg: 8, crit: 8, stun: 3 },
+      { id: 'fire_pick', name: 'Огненная кирка', priceVC: 39500000, def: 16, dmg: 12, crit: 12, stun: 4 },
+      { id: 'thor_hammer', name: 'Молот Тора', priceVC: 12500000, def: 15, dmg: 10, crit: 10, stun: 4 },
+    ],
+  },
+  {
+    slot: 'skin',
+    label: '7. Скин (Бег CJ)',
+    items: [
+      { id: 'none', name: 'Без скина', priceVC: 0, def: 0, dmg: 0, crit: 0, stun: 0 },
+      { id: 'hikka', name: 'Скин Хикка ID 708 (+12)', priceVC: 2650000, def: 6, dmg: 4, crit: 4, stun: 0 },
+      { id: 'cj_custom', name: 'Топ-скин с бегом CJ (+12)', priceVC: 4200000, def: 8, dmg: 6, crit: 6, stun: 2 },
+    ],
+  },
+  {
+    slot: 'armor',
+    label: '8. Бронежилет',
+    items: [
+      { id: 'none', name: 'Без бронежилета', priceVC: 0, def: 0, dmg: 0, crit: 0, stun: 0 },
+      { id: 'cult_armor', name: 'Культовый бронежилет (+12)', priceVC: 7800000, def: 10, dmg: 4, crit: 6, stun: 2 },
+    ],
+  },
+];
+
+export const SET90_UPGRADES = [
+  { id: 0, label: 'Сток', mult: 1.0, defBonus: 0, dmgBonus: 0 },
+  { id: 12, label: '+12', mult: 1.15, defBonus: 2, dmgBonus: 2 },
+  { id: 13, label: '+13', mult: 1.25, defBonus: 3, dmgBonus: 3 },
+  { id: 15, label: '+15', mult: 1.38, defBonus: 4, dmgBonus: 4 },
+  { id: 16, label: '+16', mult: 1.5, defBonus: 5, dmgBonus: 5 },
+];
+
+export const SET90_PATCHES = [
+  { id: 'none', label: 'Без нашивки', def: 0, dmg: 0, crit: 0, stun: 0, priceVC: 0 },
+  { id: 'def3', label: 'Нашивка +3 Защита', def: 6, dmg: 0, crit: 0, stun: 0, priceVC: 1800000 },
+  { id: 'dmg3', label: 'Нашивка +3 Урон', def: 0, dmg: 6, crit: 0, stun: 0, priceVC: 1600000 },
+  { id: 'crit3', label: 'Нашивка +3 Крит', def: 0, dmg: 0, crit: 6, stun: 0, priceVC: 1400000 },
+  { id: 'stun', label: 'Нашивка Оглушение', def: 0, dmg: 0, crit: 0, stun: 4, priceVC: 2100000 },
+];
+
