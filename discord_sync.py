@@ -40,6 +40,10 @@ PERM_EMBED_LINKS = 1 << 14        # 16384
 PERM_ATTACH_FILES = 1 << 15       # 32768
 PERM_READ_HISTORY = 1 << 16       # 65536
 PERM_ADD_REACTIONS = 1 << 6       # 64
+PERM_CREATE_PUB_THREADS = 1 << 35
+PERM_CREATE_PRV_THREADS = 1 << 36
+PERM_SEND_IN_THREADS = 1 << 38
+PERM_DENY_WRITE_ALL = PERM_SEND_MESSAGES | PERM_ADD_REACTIONS | PERM_CREATE_PUB_THREADS | PERM_CREATE_PRV_THREADS | PERM_SEND_IN_THREADS
 PERM_ADMIN = 1 << 3               # 8
 
 SERVER_NAMES = {
@@ -578,12 +582,61 @@ def bootstrap_discord_server() -> dict:
             "deny": "0",
         }]
 
-    # 2. Lock trade channels (ЦР, АБ, Недвижимость) so ONLY bot & admins can write
+    # 2. Lock trade channels (ЦР, АБ, Дома и бизнесы, Аукционы) so ONLY bot & admins can write (no threads!)
     bot_only_trade_ow = [
-        {"id": everyone_id, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_READ_HISTORY), "deny": str(PERM_SEND_MESSAGES | PERM_ADD_REACTIONS)},
+        {"id": everyone_id, "type": 0, "allow": "0", "deny": str(PERM_VIEW_CHANNEL | PERM_DENY_WRITE_ALL)},
+    ] + bot_ow()
+    if player_rid:
+        bot_only_trade_ow.append({"id": player_rid, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_READ_HISTORY), "deny": str(PERM_DENY_WRITE_ALL)})
+    if admin_rid:
+        bot_only_trade_ow.append({"id": admin_rid, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_READ_HISTORY), "deny": "0"})
+
+    # Also lock #правила and #ссылки cleanly (no "Create Thread" button for @everyone!)
+    info_readonly_ow = [
+        {"id": everyone_id, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_READ_HISTORY), "deny": str(PERM_DENY_WRITE_ALL)},
     ] + bot_ow()
     if admin_rid:
-        bot_only_trade_ow.append({"id": admin_rid, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES), "deny": "0"})
+        info_readonly_ow.append({"id": admin_rid, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_READ_HISTORY), "deny": "0"})
+    for info_kw in ("правила", "ссылки", "верификация-и-сервер", "акции-и-x4", "создать-комнату", "розыгрыши"):
+        ich = _resolve_channel_id(channels, info_kw)
+        if ich:
+            _discord_req("PATCH", f"/channels/{ich}", {"permission_overwrites": info_readonly_ow})
+            log.append(f"Locked info/panel channel ({info_kw}) without threads")
+
+    # Ensure #👋-добро-пожаловать welcome channel exists in 📌 ИНФОРМАЦИЯ
+    info_cat_early = find_cat("информация")
+    welcome_ch, created_wch = ensure_text_ch(
+        "👋-добро-пожаловать",
+        info_cat_early,
+        info_readonly_ow,
+        "Приветствие новых игроков Arizona RP Market! Автовыдача роли и выбор сервера.",
+        "добро-пожаловать",
+    )
+    if welcome_ch and created_wch:
+        _discord_req(
+            "POST",
+            f"/channels/{welcome_ch}/messages",
+            {
+                "embeds": [{
+                    "title": "🌴 Добро пожаловать на сервер Arizona RP Market!",
+                    "description": (
+                        "Рады видеть тебя в официальном Discord-сообществе торговой площадки **Arizona RP (33 сервера + Vice City)**!\n\n"
+                        "✅ Роль **🌴 Игрок Arizona RP** выдаётся тебе **автоматически** при входе!\n"
+                        "🎭 Выбери свой сервер и забери ранг активности в канале **#🎭-верификация-и-сервер**\n"
+                        "🛒 Следи за свежими лотами в `#центральный-рынок`, `#автобазар`, `#дома-и-бизнесы` и `#аукционы`\n"
+                        "🎫 Нужна помощь? Открой приватный тикет в `#поддержка`!"
+                    ),
+                    "color": 0xE62E4D,
+                }],
+                "components": [{
+                    "type": 1,
+                    "components": [
+                        {"type": 2, "style": 3, "label": "✅ Получить роль прямо сейчас", "custom_id": "verify_player"},
+                        {"type": 2, "style": 5, "label": "🌐 Открыть сайт", "url": SITE_URL},
+                    ],
+                }],
+            },
+        )
 
     for kw in ("центральный-рынок", "автобазар", "дома-и-бизнесы", "аукционы"):
         ch_id = _resolve_channel_id(channels, kw)
@@ -733,7 +786,7 @@ def bootstrap_discord_server() -> dict:
     # 6. Public #поддержка (reuse existing channel if present!) + Private Active Tickets Category
     comm_cat = find_cat("сообщество")
     support_pub_ow = [
-        {"id": everyone_id, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_READ_HISTORY), "deny": str(PERM_SEND_MESSAGES | PERM_ADD_REACTIONS)},
+        {"id": everyone_id, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_READ_HISTORY), "deny": str(PERM_DENY_WRITE_ALL)},
     ] + bot_ow()
     if admin_rid:
         support_pub_ow.append({"id": admin_rid, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES), "deny": "0"})
@@ -1125,11 +1178,72 @@ def log_to_discord_admin(title: str, description: str, color: int = 0x3B82F6):
     threading.Thread(target=_w, daemon=True).start()
 
 
+def _sync_new_members_autorole():
+    """
+    Polls guild members via REST API (Server Members Intent enabled):
+    - Automatically grants '🌴 Игрок Arizona RP' + '🌱 Новичок ЦР' to every human member who doesn't have it yet
+    - Sends a welcome card with server-selection & site buttons into #👋-добро-пожаловать once per member
+    """
+    cfg = get_discord_config()
+    if not cfg["configured"]:
+        return
+    guild_id = cfg["guildId"]
+    ok, _, members = _discord_req("GET", f"/guilds/{guild_id}/members?limit=200")
+    if not ok or not isinstance(members, list):
+        return
+    roles = _get_guild_roles(guild_id)
+    player_rid = _find_role_by_keyword(roles, "игрок arizona")
+    novice_rid = _find_role_by_keyword(roles, "новичок цр")
+    if not player_rid:
+        return
+    channels = _get_guild_channels(guild_id)
+    welcome_ch = _resolve_channel_id(channels, "добро-пожаловать", "общий-чат")
+    verify_ch = _resolve_channel_id(channels, "верификация-и-сервер")
+
+    for m in members:
+        u = m.get("user") or {}
+        if u.get("bot"):
+            continue
+        uid = str(u.get("id") or "")
+        if not uid:
+            continue
+        m_roles = [str(r) for r in (m.get("roles") or [])]
+        if player_rid not in m_roles:
+            _discord_req("PUT", f"/guilds/{guild_id}/members/{uid}/roles/{player_rid}")
+            if novice_rid and novice_rid not in m_roles:
+                _discord_req("PUT", f"/guilds/{guild_id}/members/{uid}/roles/{novice_rid}")
+            if db.mark_discord_welcomed(uid) and welcome_ch:
+                v_mention = f"<#{verify_ch}>" if verify_ch else "#🎭-верификация-и-сервер"
+                _discord_req(
+                    "POST",
+                    f"/channels/{welcome_ch}/messages",
+                    {
+                        "content": f"👋 Добро пожаловать, <@{uid}>!",
+                        "embeds": [{
+                            "title": "🌴 Новый участник Arizona RP Market!",
+                            "description": (
+                                f"Привет, <@{uid}>! Тебе автоматически выдана роль **🌴 Игрок Arizona RP** и стартовый ранг **🌱 Новичок ЦР**.\n\n"
+                                f"• Выбери свой сервер (01–33 или Vice City) в {v_mention}\n"
+                                f"• Торгуй безопасно на сайте: {SITE_URL}"
+                            ),
+                            "color": 0x22C55E,
+                        }],
+                        "components": [{
+                            "type": 1,
+                            "components": [
+                                {"type": 2, "style": 5, "label": "🌐 Открыть Arizona RP Market", "url": SITE_URL},
+                            ],
+                        }],
+                    },
+                )
+
+
 def start_discord_automation_loop():
     """
     Runs automatically on server startup:
     1) Idempotently bootstraps all Discord roles, channels, permissions, and panels.
-    2) Checks hourly for Saturday MSK X4 PayDay start (posts once per week, zero spam).
+    2) Auto-grants '🌴 Игрок Arizona RP' + welcomes new members every 20 seconds (zero WebSocket needed!).
+    3) Checks hourly for Saturday MSK X4 PayDay start (posts once per week, zero spam).
     """
     cfg = get_discord_config()
     if not cfg["configured"]:
@@ -1151,19 +1265,25 @@ def start_discord_automation_loop():
         except Exception as exc:
             print(f"[Discord Auto-Bootstrap error] {exc}")
 
+        tick = 0
         while True:
             try:
-                msk_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
-                # Saturday (weekday == 5) after 06:00 MSK -> announce X4 PayDay once per ISO week
-                if msk_now.weekday() == 5 and msk_now.hour >= 6:
-                    week_key = f"{msk_now.year}-W{msk_now.isocalendar().week}"
-                    if db.get_setting("last_x4_discord_week", "") != week_key:
-                        ok, _ = announce_x4_to_discord()
-                        if ok:
-                            db.set_setting("last_x4_discord_week", week_key)
+                _sync_new_members_autorole()
             except Exception:
                 pass
-            time.sleep(3600)
+            if tick % 180 == 0:
+                try:
+                    msk_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
+                    if msk_now.weekday() == 5 and msk_now.hour >= 6:
+                        week_key = f"{msk_now.year}-W{msk_now.isocalendar().week}"
+                        if db.get_setting("last_x4_discord_week", "") != week_key:
+                            ok, _ = announce_x4_to_discord()
+                            if ok:
+                                db.set_setting("last_x4_discord_week", week_key)
+                except Exception:
+                    pass
+            tick += 1
+            time.sleep(20)
 
     threading.Thread(target=_runner, daemon=True).start()
 
