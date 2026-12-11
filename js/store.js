@@ -109,6 +109,22 @@ export const state = {
     giveCashSA: 0,
     takeCashSA: 0,
   },
+  portfolio: {
+    trades: [],
+    totalProfitSA: 0,
+    totalBuySA: 0,
+    roi: 0,
+  },
+  enchantCalc: {
+    fromLvl: 0,
+    toLvl: 12,
+    addVip: true,
+    stonePriceSA: 85000,
+    amuletPriceSA: 1200000,
+    baseItemPriceSA: 450000000,
+    readyMarketPriceSA: 620000000,
+  },
+  priceMapItemId: 'mag_shar',
   economyCalc: {
     gpuType: 'btc',
     gpuCount: 20,
