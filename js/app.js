@@ -425,6 +425,17 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'pick-profile-avatar') {
+    document.getElementById('prof-avatar-file')?.click();
+    return;
+  }
+
+  if (action === 'remove-profile-avatar') {
+    updateUserProfile({ avatar: '' });
+    showToast('Аватар удалён');
+    return;
+  }
+
   if (action === 'pick-post-images') {
     document.getElementById('post-image-file')?.click();
     return;
@@ -722,6 +733,35 @@ document.addEventListener('change', (e) => {
     else set.delete(val);
     state.autoSend.channels = Array.from(set);
     notify();
+  } else if (id === 'prof-avatar-file') {
+    const file = e.target.files?.[0];
+    if (file) {
+      if (!file.type.startsWith('image/') || file.size > 4 * 1024 * 1024) {
+        showToast('Нужно изображение PNG/JPG/WebP до 4 МБ');
+      } else {
+        const reader = new FileReader();
+        reader.onload = async () => {
+          let finalUrl = reader.result;
+          try {
+            const res = await fetch('/api/upload', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ dataUrl: finalUrl }),
+            });
+            if (res.ok) {
+              const j = await res.json();
+              if (j.url) finalUrl = j.url;
+            }
+          } catch {
+            // Fallback to inline dataUrl
+          }
+          updateUserProfile({ avatar: finalUrl });
+          showToast('Аватар профиля обновлён', 'success');
+        };
+        reader.readAsDataURL(file);
+      }
+    }
+    e.target.value = '';
   } else if (id === 'post-image-file') {
     const files = Array.from(e.target.files || []);
     if (files.length) handleListingImageFiles(files);
@@ -936,9 +976,16 @@ document.addEventListener('submit', (e) => {
     updateUserProfile({
       nick: document.getElementById('prof-nick').value,
       serverId: document.getElementById('prof-server').value,
+      defaultCurrency: document.getElementById('prof-currency')?.value,
+      discord: document.getElementById('prof-discord')?.value || '',
+      vk: document.getElementById('prof-vk')?.value || '',
       bio: document.getElementById('prof-bio').value,
+      showTg: document.getElementById('prof-show-tg')?.checked ?? true,
+      defaultVc: document.getElementById('prof-default-vc')?.checked ?? true,
+      notifyChats: document.getElementById('prof-notify-chats')?.checked ?? true,
+      notifySearches: document.getElementById('prof-notify-searches')?.checked ?? true,
     });
-    showToast('Профиль обновлён', 'success');
+    showToast('Настройки профиля сохранены', 'success');
     return;
   }
 
