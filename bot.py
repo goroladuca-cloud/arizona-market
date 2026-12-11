@@ -23,8 +23,12 @@ from db import (
     delete_db_listing,
     get_auth_session,
     get_or_create_wallet,
+    get_referral_stats,
+    get_seller_profile,
     get_setting,
     get_user_by_tg_id,
+    get_user_discord,
+    increment_seller_deals,
     init_db,
     list_db_listings,
     list_price_alerts,
@@ -33,8 +37,18 @@ from db import (
     load_env_file,
     mark_payment_cancelled,
     mark_payment_paid,
+    register_referral,
+    reward_referral_if_eligible,
+    set_seller_verified,
     set_setting,
+    submit_seller_verification,
+    update_price_offer_status,
     upsert_user,
+)
+from discord_sync import (
+    grant_elite_seller_role,
+    grant_verified_seller_role,
+    publish_listing_to_discord,
 )
 
 SERVERS_MAP = {
@@ -198,18 +212,22 @@ def server_keyboard():
 def main_menu_keyboard():
     return {
         "inline_keyboard": [
-            [{"text": "Открыть Arizona RP Market", "url": SITE_URL}],
+            [{"text": "🌐 Открыть Arizona RP Market", "url": SITE_URL}],
             [
-                {"text": "Подать объявление", "callback_data": "menu:post"},
-                {"text": "Рынок / Поиск", "callback_data": "menu:market"},
+                {"text": "➕ Подать объявление", "callback_data": "menu:post"},
+                {"text": "🔎 Рынок / Поиск", "callback_data": "menu:market"},
             ],
             [
-                {"text": "Кошелёк и VIP", "callback_data": "menu:wallet"},
-                {"text": "Цены Vice City", "callback_data": "menu:prices"},
+                {"text": "💎 Кошелёк и VIP", "callback_data": "menu:wallet"},
+                {"text": "📊 Цены Vice City", "callback_data": "menu:prices"},
             ],
             [
-                {"text": "Мои лоты", "callback_data": "menu:my"},
-                {"text": "Мой профиль", "callback_data": "menu:profile"},
+                {"text": "🛡️ Верификация ✅", "callback_data": "menu:verify"},
+                {"text": "🎁 Рефералы (+50₽)", "callback_data": "menu:ref"},
+            ],
+            [
+                {"text": "📦 Мои лоты", "callback_data": "menu:my"},
+                {"text": "👤 Мой профиль", "callback_data": "menu:profile"},
             ],
         ]
     }
@@ -433,12 +451,70 @@ def handle_message(bot: TelegramBot, msg: dict):
         return
 
     text = (msg.get("text") or "").strip()
-    if not tg_id or not text:
+    photos = msg.get("photo") or []
+    if not tg_id:
         return
 
     user = get_user_by_tg_id(tg_id)
 
-    # /start or /start login_ARZ-123456
+    # Handle photo uploads for verification (/verify) or listing creation (/sell)
+    if photos:
+        flow = USER_FLOW.get(tg_id)
+        best_file_id = photos[-1].get("file_id", "")
+        if flow and flow.get("step") == "verify_proof":
+            USER_FLOW.pop(tg_id, None)
+            submit_seller_verification(tg_id, f"tg_photo:{best_file_id}")
+            nick = user["rp_nick"] if user else (first_name or "Игрок")
+            srv_name = SERVERS_MAP.get(user["server_id"], user["server_id"]) if user else "Не указан"
+            admin_id = os.environ.get("ADMIN_TG_ID", "").strip()
+            bot.send_message(
+                chat_id,
+                "✅ <b>Заявка на верификацию отправлена!</b>\n\n"
+                "Модератор проверит ваш скриншот <code>/stats + /time</code>. "
+                "После одобрения вы получите значок <b>✅ Проверенный продавец</b> на сайте и роль в Discord.",
+                reply_markup=main_menu_keyboard(),
+            )
+            if admin_id.isdigit():
+                bot.send_photo(
+                    int(admin_id),
+                    best_file_id,
+                    f"🛡️ <b>Заявка на верификацию продавца ✅</b>\n\n"
+                    f"👤 Ник: <b>{nick}</b>\n"
+                    f"🌴 Сервер: <b>{srv_name}</b>\n"
+                    f"🆔 TG: <code>{tg_id}</code> (@{username or 'нет'})",
+                    reply_markup={
+                        "inline_keyboard": [[
+                            {"text": "✅ Одобрить", "callback_data": f"verify:approve:{tg_id}"},
+                            {"text": "❌ Отклонить", "callback_data": f"verify:reject:{tg_id}"},
+                        ]]
+                    },
+                )
+            return
+        if flow and flow.get("step") == "post_photo":
+            # Resolve Telegram photo URL via getFile and download locally into /uploads
+            img_path = ""
+            try:
+                finfo = bot.call("getFile", {"file_id": best_file_id})
+                fp = (finfo.get("result") or {}).get("file_path")
+                if fp:
+                    dl_url = f"https://api.telegram.org/file/bot{bot.token}/{fp}"
+                    raw_img = urllib.request.urlopen(dl_url, timeout=10).read()
+                    up_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
+                    os.makedirs(up_dir, exist_ok=True)
+                    ext = os.path.splitext(fp)[1] or ".jpg"
+                    fname = f"tg_{tg_id}_{int(time.time())}{ext}"
+                    with open(os.path.join(up_dir, fname), "wb") as f:
+                        f.write(raw_img)
+                    img_path = f"/uploads/{fname}"
+            except Exception:
+                img_path = ""
+            _finalize_bot_listing(bot, chat_id, tg_id, user, first_name, username, flow, img_path)
+            return
+
+    if not text:
+        return
+
+    # /start or /start login_ARZ-123456 or /start ref_123456
     if text.startswith("/start"):
         parts = text.split(maxsplit=1)
         code = None
@@ -446,6 +522,10 @@ def handle_message(bot: TelegramBot, msg: dict):
             arg = parts[1].strip()
             if arg.startswith("login_"):
                 code = arg.replace("login_", "", 1).upper()
+            elif arg.startswith("ref_"):
+                ref_id = arg.replace("ref_", "", 1).strip()
+                if ref_id.isdigit() and str(ref_id) != str(tg_id):
+                    register_referral(tg_id, ref_id)
             elif re.match(r"^ARZ-\d{6}$", arg.upper()):
                 code = arg.upper()
 
@@ -698,6 +778,69 @@ def handle_message(bot: TelegramBot, msg: dict):
         bot.send_message(chat_id, f"✅ Никнейм обновлён: <b>{new_nick}</b>")
         return
 
+    # /search <query>
+    if text.startswith("/search"):
+        parts = text.split(maxsplit=1)
+        q = parts[1].strip() if len(parts) > 1 else ""
+        send_market_feed(bot, chat_id, query=q)
+        return
+
+    # /sell — quick step-by-step listing creation
+    if text.startswith("/sell"):
+        USER_FLOW[tg_id] = {"step": "post_category"}
+        bot.send_message(
+            chat_id,
+            "<b>➕ Выставить объявление на Arizona RP Market</b>\n\nВыберите категорию товара:",
+            reply_markup=post_category_keyboard(),
+        )
+        return
+
+    # /verify — seller verification with /stats + /time screenshot
+    if text.startswith("/verify"):
+        sp = get_seller_profile(tg_id)
+        deals = int(sp.get("deals_count", 0))
+        if sp.get("verified"):
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Вы уже верифицированный продавец!</b>\n\n"
+                f"📊 Выполнено сделок: <b>{deals} / 100</b>\n"
+                f"{'🏆 У вас открыт статус Элитного продавца и секретный канал в Discord!' if deals >= 100 else f'До роли 🏆 Элитный продавец и секретного Discord-канала осталось: <b>{max(0, 100 - deals)} сделок</b>.'}",
+                reply_markup=main_menu_keyboard(),
+            )
+            return
+        USER_FLOW[tg_id] = {"step": "verify_proof"}
+        bot.send_message(
+            chat_id,
+            "🛡️ <b>Верификация продавца ✅</b>\n\n"
+            "Отправьте сюда <b>скриншот из игры с командой /stats + /time</b> (как фото).\n\n"
+            "После одобрения вы получите:\n"
+            "• Значок <b>✅ Проверенный продавец</b> на сайте\n"
+            "• Роль <b>✅ Проверенный продавец</b> в Discord\n"
+            "• Прогресс к <b>🏆 Элитному продавцу (100+ сделок)</b> и секретному каналу!",
+        )
+        return
+
+    # /ref — referral system
+    if text.startswith("/ref"):
+        stats = get_referral_stats(tg_id)
+        bot_u = os.environ.get("TELEGRAM_BOT_USERNAME", "arizona_market_auth_bot").strip().lstrip("@")
+        bot_link = f"https://t.me/{bot_u}?start=ref_{tg_id}"
+        site_link = f"{SITE_URL}/?ref={tg_id}"
+        bot.send_message(
+            chat_id,
+            f"🎁 <b>Реферальная программа Arizona RP Market</b>\n\n"
+            f"Приглашайте друзей: как только друг выставит первый лот или пополнит баланс — вы получите <b>+50 АМ-₽</b>, а друг <b>+25 АМ-₽</b>!\n\n"
+            f"<blockquote>"
+            f"👥 Приглашено друзей: <b>{stats['invited']}</b>\n"
+            f"✅ Активных (начислено): <b>{stats['rewarded']}</b>\n"
+            f"💰 Заработано: <b>{stats['earned_rub']} ₽</b>"
+            f"</blockquote>\n\n"
+            f"🔗 Ссылка на бота:\n<code>{bot_link}</code>\n\n"
+            f"🌐 Ссылка на сайт:\n<code>{site_link}</code>",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
     # /setserver
     if text.startswith("/setserver"):
         parts = text.split(maxsplit=1)
@@ -744,33 +887,17 @@ def handle_message(bot: TelegramBot, msg: dict):
             return
 
         if flow["step"] == "post_desc":
-            saved_user = user or {"rp_nick": first_name or "Player", "tg_username": username or f"id{tg_id}", "server_id": "vc"}
-            lot = create_db_listing(
-                title=flow["title"],
-                category=flow.get("category", "accessories"),
-                deal_type="sell",
-                server_id=saved_user.get("server_id", "vc"),
-                price_sa=flow["price_sa"],
-                currency=flow.get("currency", "SA$"),
-                description=text,
-                seller_tg_id=tg_id,
-                seller_nick=saved_user["rp_nick"],
-                seller_tg=f"@{saved_user['tg_username'].lstrip('@')}",
-            )
-            USER_FLOW.pop(tg_id, None)
-            srv_name = SERVERS_MAP.get(lot["server_id"], lot["server_id"])
-            vc_price = round(lot["price_sa"] / DEFAULT_VC_RATE)
-            vr_str = f"/vr [Продам] {lot['title']} | {fmt_compact(lot['price_sa'])} SA$ ({fmt_compact(vc_price)} VC$) | {srv_name} | ТГ: {lot['seller_tg']}"
+            flow["description"] = text
+            flow["step"] = "post_photo"
             bot.send_message(
                 chat_id,
-                f"<b>Объявление опубликовано!</b>\n\n"
-                f"<blockquote>"
-                f"<b>{lot['title']}</b>\n"
-                f"Цена: {fmt_compact(lot['price_sa'])} SA$ (~{fmt_compact(vc_price)} VC$)\n"
-                f"Сервер: {srv_name}"
-                f"</blockquote>\n\n"
-                f"Готовая строка для игрового /vr:\n<code>{vr_str}</code>",
-                reply_markup=main_menu_keyboard(),
+                "📸 Прикрепите <b>фото товара</b> (просто отправьте картинку) или нажмите «Пропустить фото»:",
+                reply_markup={
+                    "inline_keyboard": [[
+                        {"text": "⏭️ Пропустить фото и опубликовать", "callback_data": "post:skip_photo"},
+                        {"text": "Отмена", "callback_data": "post:cancel"},
+                    ]]
+                },
             )
             return
 
@@ -820,6 +947,55 @@ def handle_message(bot: TelegramBot, msg: dict):
     bot.send_message(
         chat_id,
         "Отправьте код входа с сайта (например: <code>ARZ-123456</code>) или используйте /profile.",
+    )
+
+
+def _finalize_bot_listing(bot: TelegramBot, chat_id: int, tg_id: int, user, first_name: str, username: str, flow: dict, image_url: str = ""):
+    saved_user = user or {"rp_nick": first_name or "Player", "tg_username": username or f"id{tg_id}", "server_id": "vc"}
+    lot = create_db_listing(
+        title=flow["title"],
+        category=flow.get("category", "accessories"),
+        deal_type="sell",
+        server_id=saved_user.get("server_id", "vc"),
+        price_sa=flow["price_sa"],
+        currency=flow.get("currency", "SA$"),
+        description=flow.get("description", ""),
+        seller_tg_id=tg_id,
+        seller_nick=saved_user["rp_nick"],
+        seller_tg=f"@{saved_user['tg_username'].lstrip('@')}",
+        image=image_url,
+    )
+    USER_FLOW.pop(tg_id, None)
+    try:
+        w = get_or_create_wallet(tg_id)
+        sp = get_seller_profile(tg_id)
+        publish_listing_to_discord(
+            lot,
+            seller_vip_tier=w.get("vip_tier", ""),
+            seller_verified=bool(sp.get("verified")),
+            seller_deals=int(sp.get("deals_count", 0)),
+        )
+        ref_res = reward_referral_if_eligible(tg_id)
+        if ref_res and str(ref_res["referrer_tg_id"]).isdigit():
+            bot.send_message(
+                int(ref_res["referrer_tg_id"]),
+                f"🎁 <b>Реферальный бонус!</b> Ваш друг разместил первый лот — начислено <b>+{ref_res['reward_rub']} АМ-₽</b>!",
+            )
+    except Exception:
+        pass
+    srv_name = SERVERS_MAP.get(lot["server_id"], lot["server_id"])
+    vc_price = round(lot["price_sa"] / DEFAULT_VC_RATE)
+    vr_str = f"/vr [Продам] {lot['title']} | {fmt_compact(lot['price_sa'])} SA$ ({fmt_compact(vc_price)} VC$) | {srv_name} | ТГ: {lot['seller_tg']}"
+    bot.send_message(
+        chat_id,
+        f"✅ <b>Объявление опубликовано на сайте и в Discord!</b>\n\n"
+        f"<blockquote>"
+        f"<b>{lot['title']}</b>\n"
+        f"Цена: {fmt_compact(lot['price_sa'])} SA$ (~{fmt_compact(vc_price)} VC$)\n"
+        f"Сервер: {srv_name}"
+        f"</blockquote>\n\n"
+        f"Готовая строка для игрового /vr:\n<code>{vr_str}</code>",
+        reply_markup=main_menu_keyboard(),
     )
 
 
@@ -1065,6 +1241,133 @@ def handle_callback(bot: TelegramBot, cb: dict):
         mark_payment_cancelled(pay_id)
         bot.answer_callback(cb_id, "Оплата отклонена.")
         bot.send_message(chat_id, f"Заявка <code>{pay_id}</code> отклонена.")
+        return
+
+    if data == "post:skip_photo":
+        flow = USER_FLOW.get(tg_id)
+        if flow and flow.get("step") == "post_photo":
+            bot.answer_callback(cb_id, "Публикуем лот...")
+            _finalize_bot_listing(bot, chat_id, tg_id, get_user_by_tg_id(tg_id), first_name, username, flow, "")
+        else:
+            bot.answer_callback(cb_id, "Сессия истекла")
+        return
+
+    if data == "menu:verify":
+        bot.answer_callback(cb_id)
+        sp = get_seller_profile(tg_id)
+        deals = int(sp.get("deals_count", 0))
+        if sp.get("verified"):
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Вы уже верифицированный продавец!</b>\n"
+                f"📊 Выполнено сделок: <b>{deals} / 100</b>",
+                reply_markup=main_menu_keyboard(),
+            )
+        else:
+            USER_FLOW[tg_id] = {"step": "verify_proof"}
+            bot.send_message(
+                chat_id,
+                "🛡️ <b>Верификация продавца ✅</b>\n\n"
+                "Отправьте сюда <b>фото/скриншот из игры с /stats + /time</b>.\n"
+                "После проверки вам выдадут галочку ✅ на сайте и роль в Discord!",
+            )
+        return
+
+    if data == "menu:ref":
+        bot.answer_callback(cb_id)
+        stats = get_referral_stats(tg_id)
+        bot_u = os.environ.get("TELEGRAM_BOT_USERNAME", "arizona_market_auth_bot").strip().lstrip("@")
+        bot.send_message(
+            chat_id,
+            f"🎁 <b>Реферальная программа</b>\n\n"
+            f"Приглашено: <b>{stats['invited']}</b> · Заработано: <b>{stats['earned_rub']} ₽</b>\n\n"
+            f"🔗 Ваша ссылка (бот): <code>https://t.me/{bot_u}?start=ref_{tg_id}</code>\n"
+            f"🌐 Ваша ссылка (сайт): <code>{SITE_URL}/?ref={tg_id}</code>",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    if data.startswith("verify:approve:") or data.startswith("verify:reject:"):
+        parts = data.split(":")
+        action, target_uid = parts[1], parts[2]
+        approved = action == "approve"
+        set_seller_verified(target_uid, approved)
+        if approved:
+            ds_handle = get_user_discord(target_uid)
+            ds_ok, ds_msg = grant_verified_seller_role(ds_handle) if ds_handle else (False, "Discord не привязан")
+            bot.answer_callback(cb_id, "Продавец одобрен ✅")
+            bot.send_message(chat_id, f"✅ Продавец <code>{target_uid}</code> верифицирован! Discord: {ds_msg}")
+            if target_uid.isdigit():
+                bot.send_message(
+                    int(target_uid),
+                    "🎉 <b>Поздравляем! Ваша заявка на верификацию одобрена!</b>\n\n"
+                    "Вы получили значок <b>✅ Проверенный продавец</b> на сайте и роль в Discord.\n"
+                    "Проведите <b>100 сделок</b>, чтобы открыть роль <b>🏆 Элитный продавец (100+)</b> и секретный канал!",
+                )
+        else:
+            bot.answer_callback(cb_id, "Заявка отклонена")
+            bot.send_message(chat_id, f"❌ Заявка продавца <code>{target_uid}</code> отклонена.")
+            if target_uid.isdigit():
+                bot.send_message(int(target_uid), "❌ Заявка на верификацию отклонена. Убедитесь, что на скриншоте чётко видно <code>/stats</code> и <code>/time</code>, и попробуйте снова через /verify.")
+        return
+
+    if data.startswith("offer:accept:") or data.startswith("offer:decline:"):
+        parts = data.split(":")
+        action, offer_id = parts[1], parts[2]
+        decision = "accepted" if action == "accept" else "declined"
+        off = update_price_offer_status(offer_id, decision)
+        if not off:
+            bot.answer_callback(cb_id, "Предложение не найдено")
+            return
+        price_fmt = f"{int(off['offered_price']):,}".replace(",", " ")
+        if decision == "accepted":
+            bot.answer_callback(cb_id, "Цена принята! ✅")
+            buyer_contact = f"@{off['buyer_tg'].lstrip('@')}" if off.get("buyer_tg") else off["buyer_nick"]
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Вы приняли предложение!</b>\n\n"
+                f"📦 Лот: <b>{off['listing_title']}</b>\n"
+                f"💰 Цена: <b>{price_fmt} {off['currency']}</b>\n"
+                f"👤 Покупатель: <b>{off['buyer_nick']}</b> ({buyer_contact})\n\n"
+                f"Когда завершите сделку в игре — нажмите кнопку ниже, чтобы засчитать +1 к рейтингу и прогрессу до 100 сделок:",
+                reply_markup={
+                    "inline_keyboard": [[
+                        {"text": "🏆 Подтвердить завершение сделки (+1)", "callback_data": f"deal:done:{tg_id}"},
+                    ]]
+                },
+            )
+            if str(off["buyer_tg_id"]).isdigit():
+                bot.send_message(
+                    int(off["buyer_tg_id"]),
+                    f"✅ <b>Продавец принял вашу цену!</b>\n\n"
+                    f"📦 Лот: <b>{off['listing_title']}</b>\n"
+                    f"💰 Согласованная цена: <b>{price_fmt} {off['currency']}</b>\n"
+                    f"👤 Продавец: <b>{off['seller_nick']}</b>",
+                )
+        else:
+            bot.answer_callback(cb_id, "Отклонено ❌")
+            bot.send_message(chat_id, f"❌ Предложение <b>{price_fmt} {off['currency']}</b> по лоту «{off['listing_title']}» отклонено.")
+            if str(off["buyer_tg_id"]).isdigit():
+                bot.send_message(
+                    int(off["buyer_tg_id"]),
+                    f"❌ Продавец отклонил ваше предложение по лоту <b>{off['listing_title']}</b>.",
+                )
+        return
+
+    if data.startswith("deal:done:"):
+        seller_uid = data.split(":")[2]
+        sp, just_100 = increment_seller_deals(seller_uid, delta=1)
+        cnt = int(sp.get("deals_count", 0))
+        bot.answer_callback(cb_id, f"Сделка засчитана! Всего: {cnt}")
+        extra = ""
+        if just_100 or cnt >= 100:
+            ds_h = get_user_discord(seller_uid)
+            if ds_h:
+                grant_elite_seller_role(ds_h)
+            extra = "\n\n🏆 <b>ДОСТИЖЕНИЕ 100+ СДЕЛОК!</b> Вам выдана роль <b>🏆 Элитный продавец (100+)</b> и открыт секретный Discord-канал!"
+        else:
+            extra = f"\nДо роли <b>🏆 Элитный продавец (100+)</b> и секретного канала осталось: <b>{100 - cnt}</b>."
+        bot.send_message(chat_id, f"✅ Сделка засчитана! Всего выполнено сделок: <b>{cnt} / 100</b>{extra}")
         return
 
     if data.startswith("cancel:"):
