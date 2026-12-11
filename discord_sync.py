@@ -303,11 +303,11 @@ def publish_listing_to_discord(
                 cat_label = "Автобазар"
                 color = 0x3B82F6
             elif cat in ("houses", "businesses", "estate", "biz"):
-                target_ch = _resolve_channel_id(channels, "недвижимость", "бизнес")
-                cat_label = "Недвижимость / Бизнес"
+                target_ch = _resolve_channel_id(channels, "дома-и-бизнесы", "недвижимость", "бизнес")
+                cat_label = "Дома и Бизнесы"
                 color = 0x10B981
             else:
-                target_ch = _resolve_channel_id(channels, "центральный-рынок")
+                target_ch = _resolve_channel_id(channels, "аукционы", "центральный-рынок")
                 cat_label = "Центральный рынок"
                 color = 0xE62E4D
 
@@ -409,7 +409,7 @@ def publish_auction_to_discord(auction: dict):
             channels = _get_guild_channels(guild_id)
             if not channels:
                 return
-            target_ch = _resolve_channel_id(channels, "центральный-рынок")
+            target_ch = _resolve_channel_id(channels, "аукционы", "центральный-рынок")
             srv_id = str(auction.get("server_id") or "vc")
             srv_name = SERVER_NAMES.get(srv_id, f"[{srv_id}]")
             start_p = _fmt_price(auction.get("start_price", 0), "SA$")
@@ -585,7 +585,7 @@ def bootstrap_discord_server() -> dict:
     if admin_rid:
         bot_only_trade_ow.append({"id": admin_rid, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES), "deny": "0"})
 
-    for kw in ("центральный-рынок", "автобазар", "недвижимость"):
+    for kw in ("центральный-рынок", "автобазар", "дома-и-бизнесы", "аукционы"):
         ch_id = _resolve_channel_id(channels, kw)
         if ch_id:
             _discord_req(
@@ -730,7 +730,7 @@ def bootstrap_discord_server() -> dict:
             },
         )
 
-    # 6. Public #🎫-поддержка + Private Active Tickets Category
+    # 6. Public #поддержка (reuse existing channel if present!) + Private Active Tickets Category
     comm_cat = find_cat("сообщество")
     support_pub_ow = [
         {"id": everyone_id, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_READ_HISTORY), "deny": str(PERM_SEND_MESSAGES | PERM_ADD_REACTIONS)},
@@ -738,13 +738,28 @@ def bootstrap_discord_server() -> dict:
     if admin_rid:
         support_pub_ow.append({"id": admin_rid, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES), "deny": "0"})
 
-    ticket_panel_ch, created_tpanel = ensure_text_ch(
-        "🎫-поддержка",
-        comm_cat,
-        support_pub_ow,
-        "Нажмите кнопку ниже, чтобы открыть приватный тикет в службу поддержки Arizona RP Market.",
-        "🎫-поддержка",
-    )
+    ticket_panel_ch = _resolve_channel_id(channels, "поддержка")
+    created_tpanel = False
+    if ticket_panel_ch:
+        _discord_req("PATCH", f"/channels/{ticket_panel_ch}", {
+            "permission_overwrites": support_pub_ow,
+            "topic": "Нажмите кнопку ниже, чтобы открыть приватный тикет в службу поддержки Arizona RP Market.",
+        })
+        # Check if bot already posted the ticket panel
+        ok_m, _, msgs = _discord_req("GET", f"/channels/{ticket_panel_ch}/messages?limit=10")
+        has_panel = ok_m and isinstance(msgs, list) and any(
+            (m.get("author") or {}).get("id") == bot_id and m.get("components")
+            for m in msgs
+        )
+        created_tpanel = not has_panel
+    else:
+        ticket_panel_ch, created_tpanel = ensure_text_ch(
+            "🎫-поддержка",
+            comm_cat,
+            support_pub_ow,
+            "Нажмите кнопку ниже, чтобы открыть приватный тикет в службу поддержки Arizona RP Market.",
+            "🎫-поддержка",
+        )
     ensure_cat("📂 АКТИВНЫЕ ТИКЕТЫ", staff_ow, "активные тикеты")
 
     if ticket_panel_ch and created_tpanel:
@@ -933,6 +948,71 @@ def announce_x4_to_discord(title: str = "", message: str = "") -> tuple[bool, st
         },
     )
     return (True, "Оповещение отправлено в #🔔-акции-и-x4") if ok else (False, f"Ошибка Discord API ({st})")
+
+
+def log_to_discord_admin(title: str, description: str, color: int = 0x3B82F6):
+    """Fire-and-forget log entry into private #логи-сервера channel."""
+    cfg = get_discord_config()
+    if not cfg["configured"]:
+        return
+
+    def _w():
+        try:
+            channels = _get_guild_channels(cfg["guildId"])
+            ch_id = _resolve_channel_id(channels, "логи-сервера")
+            if ch_id:
+                _discord_req(
+                    "POST",
+                    f"/channels/{ch_id}/messages",
+                    {"embeds": [{"title": title, "description": description, "color": color}]},
+                )
+        except Exception:
+            pass
+
+    threading.Thread(target=_w, daemon=True).start()
+
+
+def start_discord_automation_loop():
+    """
+    Runs automatically on server startup:
+    1) Idempotently bootstraps all Discord roles, channels, permissions, and panels.
+    2) Checks hourly for Saturday MSK X4 PayDay start (posts once per week, zero spam).
+    """
+    cfg = get_discord_config()
+    if not cfg["configured"]:
+        return
+
+    def _runner():
+        import datetime
+        time.sleep(5)
+        try:
+            res = bootstrap_discord_server()
+            actions = res.get("actions") or []
+            print(f"[Discord Auto-Bootstrap] ok={res.get('ok')} actions={len(actions)}")
+            if actions:
+                log_to_discord_admin(
+                    "⚙️ Авто-настройка Discord выполнена",
+                    "\n".join(f"• {a}" for a in actions[:20]),
+                    color=0x22C55E,
+                )
+        except Exception as exc:
+            print(f"[Discord Auto-Bootstrap error] {exc}")
+
+        while True:
+            try:
+                msk_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
+                # Saturday (weekday == 5) after 06:00 MSK -> announce X4 PayDay once per ISO week
+                if msk_now.weekday() == 5 and msk_now.hour >= 6:
+                    week_key = f"{msk_now.year}-W{msk_now.isocalendar().week}"
+                    if db.get_setting("last_x4_discord_week", "") != week_key:
+                        ok, _ = announce_x4_to_discord()
+                        if ok:
+                            db.set_setting("last_x4_discord_week", week_key)
+            except Exception:
+                pass
+            time.sleep(3600)
+
+    threading.Thread(target=_runner, daemon=True).start()
 
 
 # ==================== DISCORD INTERACTIONS WEBHOOK ====================
