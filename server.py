@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 
 from db import (
+    add_reseller_trade,
     check_seller_antiscam,
     confirm_auth_session,
     create_auction,
@@ -21,6 +22,7 @@ from db import (
     create_scam_report,
     delete_db_listing,
     delete_price_alert,
+    delete_reseller_trade,
     find_matching_alerts,
     get_auth_session,
     get_or_create_wallet,
@@ -38,6 +40,7 @@ from db import (
     list_db_listings,
     list_price_alerts,
     list_recent_scam_reports,
+    list_reseller_trades,
     list_user_offers,
     list_user_payments,
     load_env_file,
@@ -45,9 +48,11 @@ from db import (
     place_auction_bid,
     register_referral,
     reward_referral_if_eligible,
+    set_favorite_watch,
     set_seller_verified,
     set_user_discord,
     submit_seller_verification,
+    update_listing_price_db,
     update_price_offer_status,
     upsert_user,
 )
@@ -62,6 +67,7 @@ from discord_sync import (
     publish_auction_to_discord,
     publish_listing_to_discord,
     start_discord_automation_loop,
+    start_discord_giveaway,
     sync_user_vip_role,
     verify_discord_signature,
 )
@@ -356,6 +362,16 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/leaders":
             self.send_json(200, {"leaders": get_top_sellers(limit=25)})
+            return
+
+        if parsed.path == "/api/portfolio":
+            qs = urllib.parse.parse_qs(parsed.query)
+            tg_id = (qs.get("tg_id") or [""])[0].strip()
+            trades = list_reseller_trades(tg_id) if tg_id else []
+            total_profit = sum(int(t["profit_sa"]) for t in trades)
+            total_buy = sum(int(t["buy_sa"]) for t in trades)
+            roi = round((total_profit / total_buy) * 100, 1) if total_buy > 0 else 0.0
+            self.send_json(200, {"trades": trades, "totalProfitSA": total_profit, "totalBuySA": total_buy, "roi": roi})
             return
 
         if parsed.path == "/api/offers":
@@ -702,6 +718,83 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                 message=str(data.get("message") or ""),
             )
             self.send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
+        if parsed.path == "/api/discord/giveaway":
+            data = self.read_json_body(max_bytes=4096) or {}
+            prize = str(data.get("prize") or "").strip()
+            winners = int(data.get("winners") or 1)
+            if not prize:
+                self.send_json(400, {"error": "Укажите приз розыгрыша"})
+                return
+            ok, msg = start_discord_giveaway(prize, winners)
+            self.send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
+        if parsed.path == "/api/portfolio":
+            data = self.read_json_body(max_bytes=8192) or {}
+            tg_id = str(data.get("tgId") or "").strip()
+            item_name = str(data.get("itemName") or "").strip()
+            if not tg_id or not item_name:
+                self.send_json(400, {"error": "Войдите в аккаунт и укажите предмет"})
+                return
+            tr = add_reseller_trade(
+                tg_id=tg_id,
+                item_name=item_name,
+                buy_sa=int(data.get("buySA") or 0),
+                sell_sa=int(data.get("sellSA") or 0),
+                comm_pct=float(data.get("commPct") or 2.0),
+                server_id=str(data.get("serverId") or "vc"),
+            )
+            self.send_json(200, {"ok": True, "trade": tr})
+            return
+
+        if parsed.path == "/api/portfolio/delete":
+            data = self.read_json_body(max_bytes=4096) or {}
+            ok = delete_reseller_trade(str(data.get("id") or ""), str(data.get("tgId") or ""))
+            self.send_json(200, {"ok": ok})
+            return
+
+        if parsed.path == "/api/favorites/watch":
+            data = self.read_json_body(max_bytes=4096) or {}
+            lid = str(data.get("listingId") or "").strip()
+            tg_id = str(data.get("tgId") or "").strip()
+            active = bool(data.get("active", True))
+            if lid and tg_id:
+                set_favorite_watch(lid, tg_id, active=active)
+            self.send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/listings/update-price":
+            data = self.read_json_body(max_bytes=4096) or {}
+            lid = str(data.get("id") or "").strip()
+            tg_id = str(data.get("sellerTgId") or "").strip()
+            new_price = int(data.get("newPriceSA") or 0)
+            if not lid or not tg_id or new_price <= 0:
+                self.send_json(400, {"error": "Неверные параметры"})
+                return
+            updated, old_price, watchers = update_listing_price_db(lid, tg_id, new_price)
+            if not updated:
+                self.send_json(404, {"error": "Лот не найден"})
+                return
+            notified = 0
+            if new_price < old_price and watchers:
+                drop_pct = round(((old_price - new_price) / max(1, old_price)) * 100, 1)
+                old_fmt = f"{old_price:,}".replace(",", " ")
+                new_fmt = f"{new_price:,}".replace(",", " ")
+                site_url = os.environ.get("SITE_URL", "https://arizona-market.onrender.com").rstrip("/")
+                for w_tg in watchers:
+                    if w_tg.isdigit():
+                        notify_telegram_user(
+                            w_tg,
+                            f"📉 <b>Цена на избранный лот снижена (-{drop_pct}%)!</b>\n\n"
+                            f"📦 <b>{updated['title']}</b>\n"
+                            f"💸 Было: <s>{old_fmt} SA$</s>\n"
+                            f"🔥 Стало: <b>{new_fmt} SA$</b>\n\n"
+                            f"🔗 Открыть: {site_url}",
+                        )
+                        notified += 1
+            self.send_json(200, {"ok": True, "listing": updated, "notifiedWatchers": notified})
             return
 
         if parsed.path == "/api/offers":
