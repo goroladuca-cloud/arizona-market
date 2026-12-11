@@ -1651,9 +1651,16 @@ def handle_callback(bot: TelegramBot, cb: dict):
             chat_id,
             "<b>💎 Магазин VIP Arizona RP Market</b>\n\n"
             "<blockquote>"
-            "⭐ <b>VIP (199 ₽)</b> — роль в Discord + VIP-лоты, 5 снайперов, +55 ₽ за реферала\n"
-            "🔥 <b>VIP Pro (449 ₽)</b> — роль VIP Pro + инсайды VC, 15 снайперов, ×1.5 XP, +60 ₽ за реферала\n"
-            "💎 <b>VIP Plus (899 ₽)</b> — закреп в ТОП, безлимит снайперов, ×2 рефералы (+100 ₽), ×2 XP и приоритет в тикетах поддержки!"
+            "⭐ <b>VIP (199 ₽ / мес)</b>\n"
+            "• Роль ⭐ VIP в Discord + VIP-зона + авто-пост в #💎-vip-лоты\n"
+            "• 5 снайперов цен, -25% на бусты, +55 ₽ за реферала, экспорт портфеля\n\n"
+            "🔥 <b>VIP Pro (449 ₽ / мес)</b>\n"
+            "• Роль 🔥 VIP Pro + #инсайды-vice-city + Слив-радар «Дешевле рынка»\n"
+            "• 15 снайперов, -50% на бусты, ×2 шанс в розыгрышах, ×1.5 к 100 сделкам и XP, +60 ₽ за реферала\n\n"
+            "💎 <b>VIP Plus (899 ₽ / мес)</b>\n"
+            "• Закреп в ТОП + <b>0 ₽ (БЕСПЛАТНО)</b> все поднятия и автоотправка!\n"
+            "• Безлимит снайперов и лотов, Слив-радар «Дешевле рынка», премиум-витрина Лавки\n"
+            "• ×2 прогресс к 100 сделкам (секретный клуб), ×2 рефералы (+100 ₽), ×2 шанс в розыгрышах и приоритет в тикетах поддержки!"
             "</blockquote>\n\n"
             "Выберите тариф (оплата через CryptoBot СБП/USDT или Telegram Stars ⭐):",
             reply_markup=shop_items_keyboard(),
@@ -1992,7 +1999,10 @@ def handle_callback(bot: TelegramBot, cb: dict):
 
     if data.startswith("deal:done:"):
         seller_uid = data.split(":")[2]
-        sp, just_100 = increment_seller_deals(seller_uid, delta=1)
+        w_d = get_or_create_wallet(seller_uid)
+        t_d = (w_d.get("vip_tier") or "").lower()
+        step_d = 2 if t_d == "vip_plus" else 1
+        sp, just_100 = increment_seller_deals(seller_uid, delta=step_d)
         cnt = int(sp.get("deals_count", 0))
         bot.answer_callback(cb_id, f"Сделка засчитана! Всего: {cnt}")
         extra = ""
