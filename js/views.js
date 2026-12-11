@@ -1396,6 +1396,7 @@ export function renderMyListingsView() {
                   <div class="spec-val">${escapeHtml(state.user.joined)}</div>
                 </div>
                 <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
+                  <button type="button" class="btn btn-primary btn-sm" data-action="sync-discord-vip">🔄 Выдать VIP-роль в Discord</button>
                   <a href="https://discord.gg/H644ffP2Dt" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">💬 Discord-сервер Arizona RP Market</a>
                   <a href="https://t.me/arizona_market_auth_bot" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Открыть бота @arizona_market_auth_bot</a>
                   <button type="button" class="btn btn-danger btn-sm" data-action="logout">Выйти из аккаунта</button>
