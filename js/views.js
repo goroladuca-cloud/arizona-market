@@ -79,7 +79,7 @@ export function renderTopbar() {
     <div class="topbar-inner">
       <div class="brand" data-action="nav" data-view="catalog">
         <div class="brand-mark">
-          <img src="./assets/logo.jpg" alt="Arizona RP Market" class="brand-avatar" />
+          <img src="/assets/logo.jpg" alt="A" class="brand-avatar" onerror="this.style.display='none';this.parentElement.textContent='A';" />
         </div>
         <div class="brand-text">
           <span class="brand-name">ARIZONA <span class="brand-rp-tag">RP</span></span>
