@@ -102,6 +102,13 @@ export const state = {
     verify_status: 'none',
     next_elite_target: 100,
   },
+  leaders: [],
+  tradeCalc: {
+    give: ['mag_shar'],
+    take: ['super_kirka'],
+    giveCashSA: 0,
+    takeCashSA: 0,
+  },
   economyCalc: {
     gpuType: 'btc',
     gpuCount: 20,
