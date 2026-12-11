@@ -141,6 +141,11 @@ export function renderTopbar() {
           ${icon('shield', 16)}
           <span class="nav-label">Анти-Скам</span>
         </button>
+        <button class="nav-icon-btn ${state.view === 'monitoring' ? 'active' : ''}" data-action="nav" data-view="monitoring" title="Мониторинг онлайна 33 серверов Arizona RP + Vice City и акции X4">
+          ${icon('server', 16)}
+          <span class="nav-label">Серверы</span>
+          ${state.serversMonitor.x4Payday ? '<span class="nav-badge" style="background:var(--accent-gold);color:#000">X4</span>' : ''}
+        </button>
         <button class="nav-icon-btn ${state.view === 'searches' ? 'active' : ''}" data-action="nav" data-view="searches" title="Снайпер ЦР/АБ и сохранённые поиски">
           ${icon('bell', 16)}
           ${searchCount + state.sniperAlerts.length > 0 ? `<span class="nav-badge">${searchCount + state.sniperAlerts.length}</span>` : ''}
@@ -801,15 +806,18 @@ function renderVcArbitrageCalc() {
   const a = state.vcArb;
   const buySrv = getServerById(a.buyServerId);
   const sellSrv = getServerById(a.sellServerId);
-  const buyRate = buySrv.vcRate || 105;
-  const sellRate = sellSrv.vcRate || 105;
+  const buyRate = Number(a.customBuyRate) > 0 ? Number(a.customBuyRate) : (buySrv.vcRate || 105);
+  const sellRate = Number(a.customSellRate) > 0 ? Number(a.customSellRate) : (sellSrv.vcRate || 105);
+  const flightCostSA = Math.max(0, Number(a.flightCostSA ?? 300000));
+  const flightVC = buyRate > 0 ? Math.round(flightCostSA / buyRate) : 0;
 
   const costInVC = buyRate > 0 ? Math.round(a.buyPriceSA / buyRate) : 0;
   const grossSellVC = sellRate > 0 ? Math.round(a.sellPriceSA / sellRate) : 0;
   const feeVC = Math.round((grossSellVC * a.commPct) / 100);
-  const netProfitVC = grossSellVC - costInVC - feeVC;
+  const netProfitVC = grossSellVC - costInVC - feeVC - flightVC;
   const netProfitSA = netProfitVC * sellRate;
-  const roi = costInVC > 0 ? ((netProfitVC / costInVC) * 100).toFixed(1) : '0.0';
+  const totalCostVC = costInVC + flightVC;
+  const roi = totalCostVC > 0 ? ((netProfitVC / totalCostVC) * 100).toFixed(1) : '0.0';
 
   const srvOpts = (selId) =>
     SERVERS.filter((s) => s.id !== 'all')
@@ -820,7 +828,7 @@ function renderVcArbitrageCalc() {
     <div class="analytics-grid">
       <div class="panel">
         <div class="panel-header">
-          <div class="panel-title">Калькулятор перелёта и переноса через Vice City</div>
+          <div class="panel-title">Калькулятор перелёта и арбитража Vice City</div>
         </div>
         <div class="calc-form">
           <div class="form-grid-2">
@@ -835,6 +843,16 @@ function renderVcArbitrageCalc() {
           </div>
           <div class="form-grid-2">
             <div class="filter-group">
+              <label class="filter-label">Курс покупки VC$ (SA$)</label>
+              <input type="number" id="arb-buy-rate" class="field-input tabular" value="${buyRate}" min="50" max="500" />
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Курс продажи VC$ (SA$)</label>
+              <input type="number" id="arb-sell-rate" class="field-input tabular" value="${sellRate}" min="50" max="500" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="filter-group">
               <label class="filter-label">Цена покупки (SA$)</label>
               <input type="number" id="arb-buy-sa" class="field-input tabular" value="${a.buyPriceSA}" step="10000000" />
             </div>
@@ -843,20 +861,28 @@ function renderVcArbitrageCalc() {
               <input type="number" id="arb-sell-sa" class="field-input tabular" value="${a.sellPriceSA}" step="10000000" />
             </div>
           </div>
-          <div class="filter-group">
-            <label class="filter-label">Комиссия при продаже (%)</label>
-            <select id="arb-comm" class="field-select">
-              <option value="1" ${a.commPct === 1 ? 'selected' : ''}>1% (ADD VIP + улучшение)</option>
-              <option value="2" ${a.commPct === 2 ? 'selected' : ''}>2% (ADD VIP)</option>
-              <option value="4" ${a.commPct === 4 ? 'selected' : ''}>4% (Обычная лавка)</option>
-            </select>
+          <div class="form-grid-2">
+            <div class="filter-group">
+              <label class="filter-label">Комиссия ЦР / лавки (%)</label>
+              <select id="arb-comm" class="field-select">
+                <option value="1" ${a.commPct === 1 ? 'selected' : ''}>1% (ADD VIP + улучшение)</option>
+                <option value="2" ${a.commPct === 2 ? 'selected' : ''}>2% (ADD VIP)</option>
+                <option value="3" ${a.commPct === 3 ? 'selected' : ''}>3% (Premium / Titan VIP)</option>
+                <option value="4" ${a.commPct === 4 ? 'selected' : ''}>4% (Обычная лавка)</option>
+                <option value="5" ${a.commPct === 5 ? 'selected' : ''}>5% (Центральный рынок)</option>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label class="filter-label">Перелёт / билеты (SA$)</label>
+              <input type="number" id="arb-flight-sa" class="field-input tabular" value="${flightCostSA}" step="100000" />
+            </div>
           </div>
         </div>
       </div>
 
       <div class="panel">
         <div class="panel-header">
-          <div class="panel-title">Итог переноса</div>
+          <div class="panel-title">Итог VC-арбитража</div>
           <span class="delta-pill ${netProfitVC > 0 ? 'delta-good' : 'delta-high'}">${netProfitVC > 0 ? 'Выгодно' : 'В минус'}</span>
         </div>
         <div class="calc-result tabular">
@@ -873,12 +899,16 @@ function renderVcArbitrageCalc() {
             <span>${formatCompactNumber(costInVC)} VC$</span>
           </div>
           <div class="calc-row">
-            <span>Комиссия сделки:</span>
+            <span>Комиссия сделки (${a.commPct}%):</span>
             <span>-${formatCompactNumber(feeVC)} VC$</span>
           </div>
           <div class="calc-row">
+            <span>Перелёт (аэропорт):</span>
+            <span>-${formatCompactNumber(flightVC)} VC$ (${formatCompactNumber(flightCostSA)} SA$)</span>
+          </div>
+          <div class="calc-row">
             <span>ROI переноса:</span>
-            <span>${roi}%</span>
+            <strong>${roi}%</strong>
           </div>
           <div class="calc-row ${netProfitVC >= 0 ? 'profit' : 'loss'}">
             <span>Чистая прибыль (VC$):</span>
@@ -1150,6 +1180,8 @@ export function renderMyListingsView() {
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <h1 style="font-family:var(--font-display);font-size:20px">${escapeHtml(state.user.nick)}</h1>
+            ${state.sellerProfile.verified ? '<span class="delta-pill delta-good">✅ Проверенный</span>' : ''}
+            ${state.sellerProfile.elite ? '<span class="badge badge-vip-plus">🏆 100+ сделок</span>' : ''}
             ${state.subscription ? `<span class="badge ${state.subscription.tier === 'vip_plus' ? 'badge-vip-plus' : state.subscription.tier === 'vip_pro' ? 'badge-vip-pro' : 'badge-vip'}">${getTierBadgeLabel(state.subscription.tier)}</span>` : '<span class="tag-chip">Базовый</span>'}
           </div>
           <div style="font-size:13px;color:var(--text-secondary);margin-top:4px">
@@ -1187,8 +1219,10 @@ export function renderMyListingsView() {
 
     <div class="profile-tabs" role="tablist">
       <button class="profile-tab ${tab === 'listings' ? 'active' : ''}" data-action="set-profile-tab" data-tab="listings">Мои объявления (${myLots.length})</button>
+      <button class="profile-tab ${tab === 'offers' ? 'active' : ''}" data-action="set-profile-tab" data-tab="offers">Торг (${state.offers.incoming.filter((o) => o.status === 'pending').length})</button>
       <button class="profile-tab ${tab === 'vip' ? 'active' : ''}" data-action="set-profile-tab" data-tab="vip">Баланс и VIP</button>
-      <button class="profile-tab ${tab === 'settings' ? 'active' : ''}" data-action="set-profile-tab" data-tab="settings">Настройки профиля</button>
+      <button class="profile-tab ${tab === 'growth' ? 'active' : ''}" data-action="set-profile-tab" data-tab="growth">Рефералы и ✅ Статус</button>
+      <button class="profile-tab ${tab === 'settings' ? 'active' : ''}" data-action="set-profile-tab" data-tab="settings">Настройки</button>
     </div>
 
     ${
@@ -1229,7 +1263,11 @@ export function renderMyListingsView() {
                <p>Добавьте аксессуар, авто, дом или бизнес с фотографиями.</p>
                <button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Подать объявление</span></button>
              </div>`
-        : tab === 'vip'
+          : tab === 'offers'
+            ? renderProfileOffersTab()
+            : tab === 'growth'
+              ? renderProfileGrowthTab()
+              : tab === 'vip'
           ? `
             <div class="wallet-banner">
               <div>
@@ -1696,11 +1734,12 @@ export function renderListingModal(listingId) {
             </div>
             ${delta ? `<div style="margin-top:10px"><span class="delta-pill delta-${delta.tone}">${delta.label}</span></div>` : ''}
 
-            <div style="display:flex;gap:8px;margin-top:16px">
+            <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
               ${
                 isOwner
                   ? `<button class="btn btn-gold" style="flex:1" data-action="bump-listing" data-id="${item.id}">${icon('rocket', 15)}<span>Поднять в VIP</span></button>`
-                  : `<button class="btn btn-primary" style="flex:1" data-action="start-chat" data-id="${item.id}">${icon('chat', 15)}<span>Написать продавцу</span></button>`
+                  : `<button class="btn btn-primary" style="flex:1" data-action="start-chat" data-id="${item.id}">${icon('chat', 15)}<span>Написать</span></button>
+                     <button class="btn btn-gold" style="flex:1" data-action="open-offer-modal" data-id="${item.id}">🤝 Предложить цену</button>`
               }
               <button class="btn btn-secondary" data-action="toggle-fav" data-id="${item.id}" title="В избранное">
                 ${icon(isFav ? 'heartFilled' : 'heart', 16)}
@@ -2632,6 +2671,8 @@ export function renderShopView() {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <h2 style="font-family:var(--font-display);font-size:19px">${escapeHtml(displayNick)}</h2>
             ${seller?.vip_tier ? `<span class="badge badge-vip">${getTierBadgeLabel(seller.vip_tier)}</span>` : ''}
+            ${seller?.verified ? '<span class="delta-pill delta-good">✅ Проверенный</span>' : ''}
+            ${seller?.elite ? '<span class="badge badge-vip-plus">🏆 100+ сделок</span>' : ''}
             <span class="delta-pill ${(data?.reports_count || 0) === 0 ? 'delta-good' : 'delta-high'}">
               ${(data?.reports_count || 0) === 0 ? '✓ Чист по Анти-Скаму' : `⚠ Жалоб: ${data.reports_count}`}
             </span>
@@ -2656,5 +2697,294 @@ export function renderShopView() {
              ${isOwn ? `<button class="btn btn-primary" data-action="open-post-modal">${icon('plus', 15)}<span>Добавить первый лот</span></button>` : ''}
            </div>`
     }
+  `;
+}
+
+
+// ==================== PROFILE OFFERS TAB (1-CLICK BARGAIN) ====================
+function renderProfileOffersTab() {
+  const inc = state.offers.incoming || [];
+  const out = state.offers.outgoing || [];
+  const statusPill = (st) =>
+    st === 'accepted'
+      ? '<span class="delta-pill delta-good">✅ Принято</span>'
+      : st === 'declined'
+        ? '<span class="delta-pill delta-high">❌ Отклонено</span>'
+        : '<span class="tag-chip">⏳ Ожидает</span>';
+
+  return `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Входящие предложения цены (${inc.length})</div>
+        </div>
+        ${
+          inc.length
+            ? `<div class="cards-stack">
+                ${inc
+                  .map(
+                    (o) => `
+                  <div class="search-card">
+                    <div class="search-card-head">
+                      <strong>${escapeHtml(o.listing_title)}</strong>
+                      ${statusPill(o.status)}
+                    </div>
+                    <div style="font-size:13px;color:var(--text-secondary)">
+                      От <strong>${escapeHtml(o.buyer_nick)}</strong> ${o.buyer_tg ? `(${escapeHtml(o.buyer_tg)})` : ''} ·
+                      <strong style="color:var(--accent-gold)">${formatExactNumber(o.offered_price)} ${escapeHtml(o.currency)}</strong>
+                    </div>
+                    ${o.comment ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:4px">«${escapeHtml(o.comment)}»</div>` : ''}
+                    ${
+                      o.status === 'pending'
+                        ? `<div style="display:flex;gap:8px;margin-top:8px">
+                             <button class="btn btn-primary btn-sm" data-action="respond-offer" data-id="${o.id}" data-decision="accepted">✅ Принять</button>
+                             <button class="btn btn-danger btn-sm" data-action="respond-offer" data-id="${o.id}" data-decision="declined">❌ Отклонить</button>
+                           </div>`
+                        : ''
+                    }
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+            : '<div style="font-size:13px;color:var(--text-muted)">Входящих предложений пока нет. Когда покупатель нажмёт «Предложить цену», уведомление придёт сюда и в Telegram.</div>'
+        }
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Мои отправленные предложения (${out.length})</div>
+        </div>
+        ${
+          out.length
+            ? `<div class="cards-stack">
+                ${out
+                  .map(
+                    (o) => `
+                  <div class="search-card">
+                    <div class="search-card-head">
+                      <strong>${escapeHtml(o.listing_title)}</strong>
+                      ${statusPill(o.status)}
+                    </div>
+                    <div style="font-size:13px;color:var(--text-secondary)">
+                      Продавцу <strong>${escapeHtml(o.seller_nick)}</strong> ·
+                      <strong style="color:var(--accent-gold)">${formatExactNumber(o.offered_price)} ${escapeHtml(o.currency)}</strong>
+                    </div>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+            : '<div style="font-size:13px;color:var(--text-muted)">Вы ещё не отправляли предложений торга.</div>'
+        }
+      </div>
+    </div>
+  `;
+}
+
+// ==================== PROFILE GROWTH TAB (REFERRALS + VERIFICATION + 100 DEALS ELITE) ====================
+function renderProfileGrowthTab() {
+  const sp = state.sellerProfile;
+  const ref = state.referralStats;
+  const deals = Number(sp.deals_count || 0);
+  const pct = Math.min(100, Math.round((deals / 100) * 100));
+
+  return `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">🛡️ Верификация и 🏆 Клуб 100+ сделок</div>
+          ${sp.verified ? '<span class="delta-pill delta-good">✅ Проверенный</span>' : sp.verify_status === 'pending' ? '<span class="tag-chip">⏳ На проверке</span>' : '<span class="tag-chip">Обычный продавец</span>'}
+        </div>
+
+        <div style="margin-bottom:14px">
+          <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px">
+            <span>Прогресс до роли <strong>🏆 Элитный продавец (100+)</strong></span>
+            <strong class="tabular" style="color:var(--accent-gold)">${deals} / 100 сделок</strong>
+          </div>
+          <div style="height:10px;background:var(--bg-input);border-radius:99px;overflow:hidden;border:1px solid var(--border-subtle)">
+            <div style="width:${pct}%;height:100%;background:linear-gradient(90deg,var(--accent-crimson),var(--accent-gold));transition:width 0.3s"></div>
+          </div>
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:6px">
+            ${
+              deals >= 100
+                ? '🏆 Достигнуто! Вам выдана роль <strong>🏆 Элитный продавец (100+)</strong> и открыт <strong>секретный канал</strong> в Discord.'
+                : `При достижении 100 выполненных сделок бот автоматически выдаст вам новую роль в Discord и откроет <strong>секретный закрытый канал топов</strong>.`
+            }
+          </div>
+        </div>
+
+        ${
+          !sp.verified && sp.verify_status !== 'pending'
+            ? `
+          <form id="verify-seller-form" class="calc-form" style="border-top:1px solid var(--border-subtle);padding-top:14px">
+            <div style="font-size:13px;color:var(--text-secondary);margin-bottom:6px">
+              Загрузите скриншот из игры с командой <code>/stats + /time</code> (или отправьте фото через команду <code>/verify</code> в Telegram-боте):
+            </div>
+            <div class="filter-group">
+              <input type="file" id="verify-proof-file" accept="image/*" class="field-input" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">🛡️ Отправить на верификацию ✅</button>
+          </form>`
+            : ''
+        }
+
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn btn-secondary btn-sm" data-action="mark-deal-complete">✅ Засчитать выполненную сделку (+1)</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">🎁 Реферальная программа</div>
+          <span class="delta-pill delta-good">+50 ₽ за друга</span>
+        </div>
+        <p style="font-size:13px;color:var(--text-secondary);margin-bottom:14px">
+          Делитесь ссылкой с игроками Arizona RP. Как только друг разместит первый лот или пополнит баланс — вы получите <strong>+50 АМ-₽</strong>, а друг <strong>+25 АМ-₽</strong>!
+        </p>
+
+        <div class="profile-stats-bar" style="margin-bottom:14px">
+          <div class="mini-stat">
+            <div class="mini-stat-label">Приглашено</div>
+            <div class="mini-stat-value tabular">${ref.invited || 0}</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-label">Активных</div>
+            <div class="mini-stat-value tabular">${ref.rewarded || 0}</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-label">Заработано</div>
+            <div class="mini-stat-value tabular" style="color:var(--accent-gold)">${ref.earned_rub || 0} ₽</div>
+          </div>
+        </div>
+
+        <div class="calc-form">
+          <div class="filter-group">
+            <label class="filter-label">Реферальная ссылка на сайт</label>
+            <div style="display:flex;gap:8px">
+              <input type="text" readonly class="field-input" value="${escapeHtml(ref.siteLink || `${window.location.origin}/?ref=${state.user?.tgId || ''}`)}" />
+              <button class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${escapeHtml(ref.siteLink || `${window.location.origin}/?ref=${state.user?.tgId || ''}`)}">Копировать</button>
+            </div>
+          </div>
+          <div class="filter-group">
+            <label class="filter-label">Реферальная ссылка на Telegram-бота</label>
+            <div style="display:flex;gap:8px">
+              <input type="text" readonly class="field-input" value="${escapeHtml(ref.botLink || `https://t.me/arizona_market_auth_bot?start=ref_${state.user?.tgId || ''}`)}" />
+              <button class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${escapeHtml(ref.botLink || `https://t.me/arizona_market_auth_bot?start=ref_${state.user?.tgId || ''}`)}">Копировать</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ==================== OFFER PRICE MODAL (1-CLICK BARGAIN) ====================
+export function renderOfferModal(listingId) {
+  const item = state.listings.find((l) => l.id === listingId);
+  if (!item) return '';
+  const p5 = Math.round(item.priceSA * 0.95);
+  const p10 = Math.round(item.priceSA * 0.90);
+  const p15 = Math.round(item.priceSA * 0.85);
+
+  return `
+    <div class="modal" style="max-width:480px">
+      <div class="modal-head">
+        <div>
+          <h2 style="font-family:var(--font-display);font-size:18px">🤝 Предложить свою цену</h2>
+          <div style="font-size:12.5px;color:var(--text-secondary);margin-top:2px">${escapeHtml(item.title)}</div>
+        </div>
+        <button class="modal-close" data-action="close-modal">${icon('close', 18)}</button>
+      </div>
+      <form id="offer-price-form" class="modal-body" data-listing-id="${item.id}">
+        <div style="font-size:13px;color:var(--text-secondary);margin-bottom:10px">
+          Текущая цена продавца: <strong style="color:var(--text-primary)">${formatExactNumber(item.priceSA)} SA$</strong>
+        </div>
+
+        <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="set-offer-preset" data-val="${p5}">-5% (${formatCompactNumber(p5)})</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="set-offer-preset" data-val="${p10}">-10% (${formatCompactNumber(p10)})</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="set-offer-preset" data-val="${p15}">-15% (${formatCompactNumber(p15)})</button>
+        </div>
+
+        <div class="filter-group">
+          <label class="filter-label">Ваша цена (SA$)</label>
+          <input type="number" id="offer-price-input" class="field-input tabular" value="${p10}" min="1000" required />
+        </div>
+
+        <div class="filter-group" style="margin-top:10px">
+          <label class="filter-label">Комментарий продавцу (необязательно)</label>
+          <input type="text" id="offer-comment-input" class="field-input" placeholder="Например: заберу прямо сейчас на ЦР / VC" maxlength="180" />
+        </div>
+
+        <div style="font-size:12px;color:var(--text-muted);margin-top:10px">
+          Продавцу мгновенно придёт уведомление в Telegram с кнопками «✅ Принять» / «❌ Отклонить».
+        </div>
+
+        <div style="display:flex;gap:8px;margin-top:16px">
+          <button type="submit" class="btn btn-primary" style="flex:1">Отправить предложение</button>
+          <button type="button" class="btn btn-ghost" data-action="close-modal">Отмена</button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+// ==================== SERVERS MONITORING VIEW (33 SERVERS + VICE CITY) ====================
+export function renderMonitoringView() {
+  const m = state.serversMonitor || { servers: [], totalOnline: 0, serversOnline: 34, x4Payday: false, x4Donate: false };
+  const list = m.servers || [];
+
+  return `
+    <section class="page-head">
+      <div>
+        <h1 class="page-title">📡 Мониторинг серверов Arizona RP</h1>
+        <p class="page-sub">Онлайн всех 33 серверов + Vice City и статус акций X4. Нажмите на любой сервер, чтобы открыть его рынок.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-secondary" data-action="refresh-monitoring">🔄 Обновить</button>
+        <button class="btn btn-secondary" data-action="nav" data-view="catalog">В каталог</button>
+      </div>
+    </section>
+
+    <section class="profile-stats-bar" style="margin-bottom:18px">
+      <div class="mini-stat">
+        <div class="mini-stat-label">Общий онлайн</div>
+        <div class="mini-stat-value tabular" style="color:var(--accent-emerald)">${formatExactNumber(m.totalOnline || 0)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Активных серверов</div>
+        <div class="mini-stat-value tabular">${m.serversOnline || list.length} / 34</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Акция X4 PayDay</div>
+        <div class="mini-stat-value" style="color:${m.x4Payday ? 'var(--accent-gold)' : 'var(--text-secondary)'}">${m.x4Payday ? '🔥 Активна (выходные)' : 'Обычный режим'}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Остров Vice City</div>
+        <div class="mini-stat-value" style="color:var(--accent-emerald)">● Открыт</div>
+      </div>
+    </section>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px">
+      ${list
+        .map((s) => {
+          const pct = Math.min(100, Math.round((s.online / Math.max(1, s.max)) * 100));
+          const barColor = pct >= 90 ? 'var(--accent-crimson)' : pct >= 65 ? 'var(--accent-gold)' : 'var(--accent-emerald)';
+          return `
+            <div class="panel" style="padding:12px 14px;cursor:pointer" data-action="jump-server-catalog" data-server="${escapeHtml(s.id)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <strong style="font-size:13.5px">${escapeHtml(s.name)}</strong>
+                ${s.x4 ? '<span class="badge badge-vip" style="font-size:10px;padding:2px 6px">X4</span>' : '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent-emerald);display:inline-block"></span>'}
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-secondary);margin-top:8px" class="tabular">
+                <span>Игроков онлайн</span>
+                <strong style="color:var(--text-primary)">${s.online} / ${s.max}</strong>
+              </div>
+              <div style="height:6px;background:var(--bg-input);border-radius:99px;overflow:hidden;margin-top:6px">
+                <div style="width:${pct}%;height:100%;background:${barColor}"></div>
+              </div>
+            </div>`;
+        })
+        .join('')}
+    </div>
   `;
 }
