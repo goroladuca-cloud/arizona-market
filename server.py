@@ -12,10 +12,14 @@ import urllib.parse
 from db import (
     confirm_auth_session,
     create_auth_session,
+    create_db_listing,
+    delete_db_listing,
     get_auth_session,
     get_or_create_wallet,
     get_payment_by_external,
+    get_storage_backend,
     init_db,
+    list_db_listings,
     list_user_payments,
     load_env_file,
     mark_payment_paid,
@@ -30,6 +34,7 @@ from payments import (
 from channel_news import (
     maybe_post_scheduled_news,
     post_channel_news_now,
+    publish_listing_to_channel,
     run_scheduler_loop,
 )
 import shield
@@ -139,7 +144,12 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
 
         if parsed.path == "/health":
-            self.send_json(200, {"status": "ok"})
+            self.send_json(200, {"status": "ok", "storage": get_storage_backend()})
+            return
+
+        if parsed.path == "/api/listings":
+            rows = list_db_listings(limit=100)
+            self.send_json(200, {"listings": rows, "storage": get_storage_backend()})
             return
 
         if parsed.path == "/api/shield/stats":
@@ -231,6 +241,61 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if not self.enforce_shield(parsed.path):
+            return
+
+        if parsed.path == "/api/listings":
+            data = self.read_json_body(max_bytes=65536)
+            if data is None:
+                self.send_json(413, {"error": "Payload too large"})
+                return
+            title = str(data.get("title") or "").strip()
+            if not title:
+                self.send_json(400, {"error": "Укажите заголовок"})
+                return
+            rec = create_db_listing(
+                title=title,
+                category=str(data.get("category") or "accessories"),
+                deal_type=str(data.get("dealType") or "sell"),
+                server_id=str(data.get("serverId") or "vc"),
+                price_sa=int(data.get("priceSA") or 0),
+                currency=str(data.get("currency") or "SA$"),
+                description=str(data.get("description") or ""),
+                seller_tg_id=str(data.get("sellerTgId") or "guest"),
+                seller_nick=str(data.get("sellerNick") or "Player"),
+                seller_tg=str(data.get("sellerTg") or ""),
+                image=str(data.get("image") or ""),
+                meta={
+                    "images": data.get("images") or [],
+                    "specs": data.get("specs") or {},
+                    "tags": data.get("tags") or [],
+                    "vcAvailable": bool(data.get("vcAvailable")),
+                    "vip": bool(data.get("vip")),
+                    "vipTier": data.get("vipTier") or "",
+                    "dailyIncomeSA": int(data.get("dailyIncomeSA") or 0),
+                },
+            )
+            channel_ok = False
+            channel_msg = ""
+            if data.get("publishToChannel"):
+                channel_ok, channel_msg = publish_listing_to_channel(rec)
+            self.send_json(200, {"ok": True, "listing": rec, "channelPublished": channel_ok, "channelMessage": channel_msg})
+            return
+
+        if parsed.path == "/api/listings/publish-channel":
+            data = self.read_json_body(max_bytes=32768)
+            if data is None:
+                self.send_json(413, {"error": "Payload too large"})
+                return
+            ok, msg = publish_listing_to_channel(data)
+            self.send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
+        if parsed.path == "/api/listings/delete":
+            data = self.read_json_body(max_bytes=4096) or {}
+            lot_id = str(data.get("id") or "")
+            tg_id = str(data.get("sellerTgId") or "")
+            ok = delete_db_listing(lot_id, tg_id) if lot_id and tg_id else False
+            self.send_json(200, {"ok": ok})
             return
 
         if parsed.path == "/api/payments/create":
