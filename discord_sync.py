@@ -311,8 +311,8 @@ def publish_listing_to_discord(
                 cat_label = "Дома и Бизнесы"
                 color = 0x10B981
             else:
-                target_ch = _resolve_channel_id(channels, "аукционы", "центральный-рынок")
-                cat_label = "Центральный рынок"
+                target_ch = _resolve_channel_id(channels, "аксессуары-и-сеты", "центральный-рынок")
+                cat_label = "Аксессуары / ЦР"
                 color = 0xE62E4D
 
             srv_id = str(listing.get("server_id") or "vc")
@@ -597,7 +597,7 @@ def bootstrap_discord_server() -> dict:
     ] + bot_ow()
     if admin_rid:
         info_readonly_ow.append({"id": admin_rid, "type": 0, "allow": str(PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_READ_HISTORY), "deny": "0"})
-    for info_kw in ("правила", "ссылки", "верификация-и-сервер", "акции-и-x4", "создать-комнату", "розыгрыши"):
+    for info_kw in ("правила", "сайт-и-бот", "ссылки", "верификация-и-сервер", "акции-и-x4", "создать-комнату", "розыгрыши"):
         ich = _resolve_channel_id(channels, info_kw)
         if ich:
             _discord_req("PATCH", f"/channels/{ich}", {"permission_overwrites": info_readonly_ow})
@@ -638,7 +638,7 @@ def bootstrap_discord_server() -> dict:
             },
         )
 
-    for kw in ("центральный-рынок", "автобазар", "дома-и-бизнесы", "аукционы"):
+    for kw in ("аксессуары-и-сеты", "центральный-рынок", "автобазар", "дома-и-бизнесы", "аукционы"):
         ch_id = _resolve_channel_id(channels, kw)
         if ch_id:
             _discord_req(
