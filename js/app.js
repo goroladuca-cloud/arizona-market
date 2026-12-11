@@ -526,6 +526,31 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'sync-discord-vip') {
+    if (!state.user) return;
+    const handle = document.getElementById('prof-discord')?.value?.trim() || state.user.discord || '';
+    if (!handle) {
+      showToast('Сначала укажите ваш Discord-ник в поле «Discord» и сохраните профиль');
+      return;
+    }
+    showToast('Синхронизируем VIP-роль в Discord...');
+    fetch('/api/discord/sync-vip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tgId: state.user.tgId || state.user.id,
+        discordHandle: handle,
+        vipTier: state.subscription?.tier || '',
+      }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        showToast(d.message || (ok ? 'Роль выдана!' : 'Не удалось выдать роль'), ok ? 'success' : 'default');
+      })
+      .catch(() => showToast('Ошибка связи с сервером'));
+    return;
+  }
+
   if (action === 'set-currency') {
     state.currency = target.dataset.currency;
     notify();
@@ -1300,11 +1325,12 @@ document.addEventListener('submit', (e) => {
 
   if (form.id === 'profile-settings-form') {
     e.preventDefault();
+    const discordVal = document.getElementById('prof-discord')?.value || '';
     updateUserProfile({
       nick: document.getElementById('prof-nick').value,
       serverId: document.getElementById('prof-server').value,
       defaultCurrency: document.getElementById('prof-currency')?.value,
-      discord: document.getElementById('prof-discord')?.value || '',
+      discord: discordVal,
       vk: document.getElementById('prof-vk')?.value || '',
       bio: document.getElementById('prof-bio').value,
       showTg: document.getElementById('prof-show-tg')?.checked ?? true,
@@ -1312,6 +1338,22 @@ document.addEventListener('submit', (e) => {
       notifyChats: document.getElementById('prof-notify-chats')?.checked ?? true,
       notifySearches: document.getElementById('prof-notify-searches')?.checked ?? true,
     });
+    if (state.user?.tgId && discordVal.trim()) {
+      fetch('/api/discord/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tgId: state.user.tgId,
+          discordHandle: discordVal.trim(),
+          vipTier: state.subscription?.tier || '',
+        }),
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d?.synced) showToast(d.message, 'success');
+        })
+        .catch(() => {});
+    }
     showToast('Настройки профиля сохранены', 'success');
     return;
   }
