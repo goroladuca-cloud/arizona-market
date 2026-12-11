@@ -30,6 +30,7 @@ from db import (
     get_seller_profile,
     get_shop_data,
     get_storage_backend,
+    get_top_sellers,
     get_user_discord,
     increment_seller_deals,
     init_db,
@@ -51,6 +52,7 @@ from db import (
     upsert_user,
 )
 from discord_sync import (
+    announce_x4_to_discord,
     bootstrap_discord_server,
     get_discord_config,
     grant_elite_seller_role,
@@ -348,6 +350,10 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/servers/status":
             self.send_json(200, get_arizona_servers_status())
+            return
+
+        if parsed.path == "/api/leaders":
+            self.send_json(200, {"leaders": get_top_sellers(limit=25)})
             return
 
         if parsed.path == "/api/offers":
@@ -687,6 +693,15 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json(200 if res.get("ok") else 400, res)
             return
 
+        if parsed.path == "/api/discord/announce-x4":
+            data = self.read_json_body(max_bytes=4096) or {}
+            ok, msg = announce_x4_to_discord(
+                title=str(data.get("title") or ""),
+                message=str(data.get("message") or ""),
+            )
+            self.send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
         if parsed.path == "/api/offers":
             data = self.read_json_body(max_bytes=8192) or {}
             buyer_tg_id = str(data.get("buyerTgId") or "").strip()
@@ -947,6 +962,8 @@ class ArizonaHandler(http.server.SimpleHTTPRequestHandler):
                 try:
                     if "pre_checkout_query" in upd:
                         tg_bot.handle_pre_checkout(client, upd["pre_checkout_query"])
+                    elif "inline_query" in upd:
+                        tg_bot.handle_inline_query(client, upd["inline_query"])
                     elif "message" in upd:
                         tg_bot.handle_message(client, upd["message"])
                     elif "callback_query" in upd:
