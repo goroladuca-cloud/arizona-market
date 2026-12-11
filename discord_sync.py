@@ -514,6 +514,11 @@ def bootstrap_discord_server() -> dict:
     support_rid = ensure_role("💬 Саппорт", 0x3B82F6, hoist=True, keyword="💬 саппорт")
     trainee_rid = ensure_role("🔰 Стажёр поддержки", 0x22C55E, hoist=True, keyword="стажёр поддержки")
 
+    # Activity progression roles (Item 10)
+    ensure_role("💎 Магнат Vice City", 0xEAB308, hoist=False, keyword="магнат vice city")
+    ensure_role("💼 Перекуп", 0x38BDF8, hoist=False, keyword="перекуп")
+    ensure_role("🌱 Новичок ЦР", 0x86EFAC, hoist=False, keyword="новичок цр")
+
     staff_rids = [r for r in (admin_rid, mod_rid, curator_rid, senior_rid, support_rid, trainee_rid) if r]
     vip_rids = [r for r in (vip_rid, vip_pro_rid, vip_plus_rid) if r]
 
@@ -801,12 +806,20 @@ def bootstrap_discord_server() -> dict:
                 "components": [
                     {
                         "type": 1,
-                        "components": [{
-                            "type": 2,
-                            "style": 3,
-                            "label": "✅ Получить роль Игрок Arizona RP",
-                            "custom_id": "verify_player",
-                        }],
+                        "components": [
+                            {
+                                "type": 2,
+                                "style": 3,
+                                "label": "✅ Получить роль Игрок Arizona RP",
+                                "custom_id": "verify_player",
+                            },
+                            {
+                                "type": 2,
+                                "style": 1,
+                                "label": "📈 Отметиться / Ранг активности",
+                                "custom_id": "activity_checkin",
+                            },
+                        ],
                     },
                     {
                         "type": 1,
@@ -830,7 +843,96 @@ def bootstrap_discord_server() -> dict:
             },
         )
 
+    # 8. Private Voice Rooms panel inside 🔊 ГОЛОСОВЫЕ (Item 9)
+    voice_cat = find_cat("голосовые", "voice")
+    voice_panel_ch, created_vroom = ensure_text_ch(
+        "🎙️-создать-комнату",
+        voice_cat,
+        support_pub_ow,
+        "Создайте приватную голосовую комнату для сделки или фамы в 1 клик.",
+        "создать-комнату",
+    )
+    if voice_panel_ch and created_vroom:
+        _discord_req(
+            "POST",
+            f"/channels/{voice_panel_ch}/messages",
+            {
+                "embeds": [{
+                    "title": "🎙️ Приватные голосовые комнаты",
+                    "description": (
+                        "Нужен отдельный голосовой канал для обсуждения сделки, перегона на Vice City или общения с фамой?\n\n"
+                        "• Нажми **«➕ Создать приватный войс»** — бот мгновенно создаст комнату с твоим ником и даст права управления.\n"
+                        "• После завершения сделки нажми **«🗑️ Удалить мой войс»**."
+                    ),
+                    "color": 0x38BDF8,
+                }],
+                "components": [{
+                    "type": 1,
+                    "components": [
+                        {"type": 2, "style": 3, "label": "➕ Создать приватный войс", "custom_id": "voice_create"},
+                        {"type": 2, "style": 4, "label": "🗑️ Удалить мой войс", "custom_id": "voice_delete"},
+                    ],
+                }],
+            },
+        )
+
+    # 9. X4 PayDay & Restarts Alerts channel inside 📌 ИНФОРМАЦИЯ (Item 11)
+    x4_ch, created_x4 = ensure_text_ch(
+        "🔔-акции-и-x4",
+        info_cat,
+        support_pub_ow,
+        "Оповещения об акциях X4 PayDay, X4 Донат и ежедневных рестартах серверов Arizona RP.",
+        "акции-и-x4",
+    )
+    if x4_ch and created_x4:
+        _discord_req(
+            "POST",
+            f"/channels/{x4_ch}/messages",
+            {
+                "embeds": [{
+                    "title": "🔔 Расписание акций X4 PayDay и рестартов Arizona RP",
+                    "description": (
+                        "Здесь бот публикует важные уведомления по серверам Arizona RP (01–33 + Vice City):\n\n"
+                        "• **🌅 Ежедневный рестарт серверов:** каждый день в **05:00 по МСК** (длительность 3–10 минут)\n"
+                        "• **🔥 X4 PayDay и X4 Пополнение:** стандартно по выходным (суббота–воскресенье) и в праздничные дни\n"
+                        "• **🌴 Слёты и перепродажи Vice City:** следите за курсами и онлайном в разделе «Серверы» на сайте."
+                    ),
+                    "color": 0xF59E0B,
+                    "footer": {"text": "Arizona RP Market · Мониторинг серверов"},
+                }]
+            },
+        )
+
     return {"ok": True, "actions": log}
+
+
+def announce_x4_to_discord(title: str = "", message: str = "") -> tuple[bool, str]:
+    """Posts an X4 PayDay / Restart alert into #🔔-акции-и-x4."""
+    cfg = get_discord_config()
+    if not cfg["configured"]:
+        return False, "DISCORD_BOT_TOKEN not configured"
+    guild_id = cfg["guildId"]
+    channels = _get_guild_channels(guild_id)
+    ch_id = _resolve_channel_id(channels, "акции-и-x4")
+    if not ch_id:
+        return False, "Канал #🔔-акции-и-x4 не найден (сначала запустите bootstrap)"
+    ok, st, _ = _discord_req(
+        "POST",
+        f"/channels/{ch_id}/messages",
+        {
+            "embeds": [{
+                "title": title or "🔥 Стартовала акция X4 PayDay и X4 Донат на Arizona RP!",
+                "description": message or (
+                    "На всех 33 серверах Arizona RP активен **X4 PayDay**!\n"
+                    "Отличное время качать депозит, майнинг и закупаться на ЦР / Автобазаре.\n\n"
+                    f"🌐 Актуальные цены и онлайн серверов: {SITE_URL}"
+                ),
+                "color": 0xF59E0B,
+                "footer": {"text": "Arizona RP Market · Уведомление об акции"},
+            }]
+        },
+    )
+    return (True, "Оповещение отправлено в #🔔-акции-и-x4") if ok else (False, f"Ошибка Discord API ({st})")
 
 
 # ==================== DISCORD INTERACTIONS WEBHOOK ====================
@@ -879,6 +981,72 @@ def handle_discord_interaction(payload: dict) -> dict:
             if ok or st == 204:
                 return _eph("✅ Готово! Вам выдана роль **🌴 Игрок Arizona RP**.")
             return _eph(f"Не удалось выдать роль (код {st}). Обратитесь в поддержку.")
+
+        # 1b) Activity Check-in & Rank Progression (Item 10)
+        if cid == "activity_checkin":
+            res = db.add_discord_activity_xp(user_id, username, delta=15)
+            rank_labels = {
+                "novice": "🌱 Новичок ЦР",
+                "reseller": "💼 Перекуп",
+                "magnate": "💎 Магнат Vice City",
+            }
+            roles = _get_guild_roles(guild_id)
+            rank_rids = {
+                "novice": _find_role_by_keyword(roles, "новичок цр"),
+                "reseller": _find_role_by_keyword(roles, "перекуп"),
+                "magnate": _find_role_by_keyword(roles, "магнат vice city"),
+            }
+            target_rid = rank_rids.get(res["rank"])
+            if target_rid:
+                for rk, rid in rank_rids.items():
+                    if rk != res["rank"] and rid and rid in member_roles:
+                        _discord_req("DELETE", f"/guilds/{guild_id}/members/{user_id}/roles/{rid}")
+                _discord_req("PUT", f"/guilds/{guild_id}/members/{user_id}/roles/{target_rid}")
+            next_hint = "Максимальный ранг достигнут! 👑" if res["rank"] == "magnate" else (
+                f"До **💎 Магнат Vice City**: {200 - res['xp']} XP" if res["rank"] == "reseller" else f"До **💼 Перекуп**: {50 - res['xp']} XP"
+            )
+            return _eph(
+                f"📈 **Активность засчитана (+15 XP)!**\n"
+                f"• Всего опыта: **{res['xp']} XP**\n"
+                f"• Текущая роль: **{rank_labels.get(res['rank'], res['rank'])}**\n"
+                f"• {next_hint}"
+            )
+
+        # 1c) Private Voice Room Create / Delete (Item 9)
+        if cid == "voice_create":
+            existing = db.get_private_voice(user_id)
+            if existing and existing.get("channel_id"):
+                return _eph(f"У вас уже есть открытая комната: <#{existing['channel_id']}>. Сначала удалите её кнопкой «🗑️ Удалить мой войс».")
+            channels = _get_guild_channels(guild_id)
+            vcat = None
+            for ch in channels:
+                if ch.get("type") == 4 and ("голосовые" in (ch.get("name") or "").lower() or "voice" in (ch.get("name") or "").lower()):
+                    vcat = str(ch["id"])
+                    break
+            clean_nick = re.sub(r"[^A-Za-zА-Яа-я0-9_-]", "", username)[:18] or "Игрок"
+            v_payload = {
+                "name": f"🔊 Комната {clean_nick}",
+                "type": 2,
+                "user_limit": 10,
+                "permission_overwrites": [
+                    {"id": user_id, "type": 1, "allow": str(PERM_VIEW_CHANNEL | (1 << 20) | (1 << 4) | (1 << 24)), "deny": "0"},
+                ],
+            }
+            if vcat:
+                v_payload["parent_id"] = vcat
+            ok, st, new_vc = _discord_req("POST", f"/guilds/{guild_id}/channels", v_payload)
+            if not ok or not isinstance(new_vc, dict) or not new_vc.get("id"):
+                return _eph(f"Не удалось создать голосовой канал (код {st}).")
+            db.set_private_voice(user_id, str(new_vc["id"]))
+            return _eph(f"✅ Приватный войс создан: <#{new_vc['id']}>! Вы владелец комнаты.")
+
+        if cid == "voice_delete":
+            existing = db.get_private_voice(user_id)
+            if not existing or not existing.get("channel_id"):
+                return _eph("У вас нет активной приватной комнаты.")
+            _discord_req("DELETE", f"/channels/{existing['channel_id']}")
+            db.delete_private_voice(user_id)
+            return _eph("🗑️ Ваша приватная голосовая комната удалена.")
 
         # 2) Server Selector Dropdown
         if cid in ("select_server_1", "select_server_2"):
