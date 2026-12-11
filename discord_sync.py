@@ -1285,11 +1285,19 @@ def handle_discord_interaction(payload: dict) -> dict:
             db.delete_private_voice(user_id)
             return _eph("🗑️ Ваша приватная голосовая комната удалена.")
 
-        # 1d) Giveaway Join / Finish (Item 8)
+        # 1d) Giveaway Join / Finish (Item 8 + VIP x2 Chance!)
         if cid.startswith("gw_join:"):
             gid = cid.split(":", 1)[1]
+            roles = _get_guild_roles(guild_id)
+            vp_plus = _find_role_by_keyword(roles, "vip plus")
+            vp_pro = _find_role_by_keyword(roles, "vip pro")
+            has_x2 = (vp_plus and vp_plus in member_roles) or (vp_pro and vp_pro in member_roles)
             ok_j, cnt, info = db.join_discord_giveaway(gid, user_id, username)
             if ok_j:
+                if has_x2:
+                    # Register bonus ticket for VIP Pro / VIP Plus (x2 win chance!)
+                    db.join_discord_giveaway(gid, f"{user_id}_vip", f"{username} (VIP x2)")
+                    return _eph(f"🎉 Вы участвуете в розыгрыше **{info}** с **×2 VIP-шансом**! Всего билетов: **{cnt + 1}**.")
                 return _eph(f"🎉 Вы участвуете в розыгрыше **{info}**! Всего участников: **{cnt}**.")
             return _eph(f"⚠️ {info}")
 
@@ -1300,7 +1308,7 @@ def handle_discord_interaction(payload: dict) -> dict:
                 return _eph("Розыгрыш не найден.")
             if not winners:
                 return {"type": 4, "data": {"content": f"🎉 Розыгрыш **{gw['prize']}** завершён — участников не было."}}
-            mentions = ", ".join(f"<@{w['user_discord_id']}>" for w in winners)
+            mentions = ", ".join(f"<@{str(w['user_discord_id']).replace('_vip', '')}>" for w in winners)
             log_to_discord_admin("🎉 Розыгрыш завершён", f"Приз: **{gw['prize']}**\nПобедитель(и): {mentions}", color=0xEC4899)
             return {
                 "type": 4,
